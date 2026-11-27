@@ -5,6 +5,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `[nifs.<app>]` in `ampoule.toml` sets the cargo features (`features`, `default_features`) of an
+  app's Rust NIF for its wasm build.
+
 ### Changed
 
 - Rust NIF builds are kept in `~/.cache/ampoule/rust/`, one directory per project and app, so

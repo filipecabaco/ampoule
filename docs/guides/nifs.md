@@ -61,6 +61,17 @@ Rust NIFs (Rustler, in a dependency or in the project's own `native/`) are built
 from Rust rather than panicking: on wasm a panic aborts the VM. [`examples/rustler`](../../examples/rustler)
 has a NIF in the project's own `native/` crate.
 
+The crate builds with its default features. To turn on other cargo features, list them under
+`[nifs.<app>]` in `ampoule.toml`. For example, to build `mdex_native` with its `lumis` feature:
+
+```toml
+[nifs.mdex_native]
+features = ["lumis"]
+```
+
+`default_features = false` adds `--no-default-features`; see
+[`[nifs.<app>]`](../reference/configuration.md#nifsapp).
+
 ## The engine cache for packing
 
 The relinked engine is kept in `~/.cache/ampoule/engines/`, under a hash of everything the link
