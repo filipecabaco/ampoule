@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.17] - 2026-12-04
+
 ### Added
 
 - `[nifs.<app>]` in `ampoule.toml` sets the cargo features (`features`, `default_features`) of an
