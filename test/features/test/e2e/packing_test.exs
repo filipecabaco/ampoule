@@ -7,9 +7,6 @@ defmodule Features.PackingTest do
     assert File.regular?(bin("app"))
     {out, 0} = run("app", ["info"])
     assert out =~ ~r/app:\s+features 0\.1\.0 \(Elixir\)/
-    # The engine and the toolchain that packed are the same OTP major.
-    major = &(&1 |> String.split(".") |> hd())
-    assert major.(version().erts) == major.(to_string(:erlang.system_info(:version)))
 
     assert eval!("app", "IO.puts(System.otp_release() <> \" \" <> System.version())") =~
              "#{System.otp_release()} #{System.version()}"
@@ -67,6 +64,17 @@ defmodule Features.PackingTest do
   test "packing refuses an ampoule.toml with an unknown key" do
     assert {:error, {_, out}} = pack("bad", ["--config", "config/bad.toml"])
     assert out =~ "no_such_key"
+  end
+
+  @tag feature: "otp-detect"
+  test "one ampoule packs every OTP, each release with its own engine only" do
+    assert version().otps == ["27", "28", "29"]
+    {out, 0} = run("app", ["info"])
+    [_, engine] = Regex.run(~r/runtime: .* ERTS (\d+)\./, out)
+    assert engine == :erlang.system_info(:version) |> to_string() |> String.split(".") |> hd()
+    # A packed app is the runtime and one compiled engine (about 8 MB) and itself, where ampoule
+    # with every engine and the compiler is more.
+    assert File.stat!(bin("bare")).size < File.stat!(ampoule()).size
   end
 
   @tag feature: "otp-check"

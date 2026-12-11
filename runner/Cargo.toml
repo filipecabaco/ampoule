@@ -13,9 +13,9 @@ name = "ampoule"
 path = "src/main.rs"
 
 [features]
-# Compiling wasm: precompiling engines relinked with NIFs when packing, and AMPOULE_ENGINE. A
-# build without it (`--no-default-features`) only runs precompiled engines: the base the release
-# packs apps on, smaller by Cranelift.
+# Packing: the engines of every OTP, and Cranelift to compile them; and AMPOULE_ENGINE. A build
+# without it (`--no-default-features`) only runs the precompiled engine in its payload: the base
+# the release packs apps on.
 default = ["compiler"]
 # addr2line and demangle only make a native backtrace of the runtime readable: the lean runtime
 # leaves them out (about 0.4 MB).
@@ -36,8 +36,6 @@ wasmtime = { version = "49", default-features = false, features = ["anyhow", "gc
 zstd = "0.14"
 
 [build-dependencies]
-wasmtime = { version = "49", default-features = false, features = ["anyhow", "cranelift", "all-arch", "gc", "gc-drc", "threads", "parallel-compilation", "std", "runtime"] }
-sha2 = "0.11"
 zstd = "0.14"
 
 [dev-dependencies]
@@ -52,9 +50,8 @@ panic = "abort"
 # packed binary. Guest (Erlang) stack traces are unaffected.
 strip = "symbols"
 
-# build.rs precompiles beam.wasm with Cranelift, and Cargo builds build scripts and their
-# dependencies unoptimized by default: on a debug Cranelift that takes about a minute per build
-# instead of about ten seconds.
+# build.rs compresses the engines, and Cargo builds build scripts and their dependencies (zstd)
+# unoptimized by default.
 [profile.dev.build-override]
 opt-level = 3
 

@@ -13,6 +13,7 @@ mod dist;
 mod engine;
 #[cfg(feature = "compiler")]
 mod engine_target;
+mod engines;
 mod errno;
 mod fds;
 mod fetch;
@@ -51,10 +52,6 @@ use config::{Config, Manifest, ReleaseInfo};
 use kernel::{Backend, Kernel, Mount};
 use mem::Mem;
 
-static ENGINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/beam.cwasm.zst"));
-pub const ERTS_VSN: &str = env!("AMPOULE_ERTS_VSN");
-/// The crypto module that goes with the engine's crypto NIFs (see `crypto_beams`).
-static CRYPTO_BEAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crypto.beam"));
 const TARGET: &str = env!("AMPOULE_TARGET");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP: &str = "/app";
@@ -82,8 +79,7 @@ enum Image {
 struct App {
     manifest: Manifest,
     image: Image,
-    /// The payload's own engine (an app with NIFs), else the built-in one.
-    engine: Option<&'static [u8]>,
+    engine: engines::Packed,
     /// Arguments that re-invoke this app with the same options (for `serve` steps).
     reinvoke: Vec<String>,
 }
@@ -111,7 +107,10 @@ fn real_main() -> Result<()> {
     }
     let (stub, payload) = pack::split(pack::self_bytes()?)?;
     match payload {
-        Some(p) => app_main(App { manifest: p.manifest, image: Image::Packed(p.rootfs), engine: p.engine, reinvoke: Vec::new() }, &args),
+        Some(p) => {
+            let engine = engines::Packed::parse(p.engine)?;
+            app_main(App { manifest: p.manifest, image: Image::Packed(p.rootfs), engine, reinvoke: Vec::new() }, &args)
+        },
         None => cli_main(stub, &args),
     }
 }
@@ -121,7 +120,7 @@ fn real_main() -> Result<()> {
 
 fn cli_usage() -> ! {
     eprintln!(
-        "ampoule {VERSION} ({TARGET}, ERTS {ERTS_VSN}): package an Erlang/Elixir release as one binary\n\
+        "ampoule {VERSION} ({TARGET}, {}): package an Erlang/Elixir release as one binary\n\
          \nusage:\
          \n  ampoule release [pack options] [-- mix release args]   run `mix release` here, then pack it\
          \n  ampoule pack RELEASE_DIR [pack options]                 pack an existing release\
@@ -137,7 +136,8 @@ fn cli_usage() -> ! {
          \n  --allow-native       drop native code (NIFs) instead of refusing to pack\
          \n  --env ENV            MIX_ENV for `release` (default: $MIX_ENV or prod)\
          \n  --name NAME          which release to build/pack when there are several\
-         \n\nThe packed binary is the app: run it with `help` for its commands and options."
+         \n\nThe packed binary is the app: run it with `help` for its commands and options.",
+        engines::describe()
     );
     std::process::exit(2)
 }
@@ -208,7 +208,7 @@ fn cli_main(stub: &'static [u8], args: &[String]) -> Result<()> {
         "cc" => toolchain::cc_main(&args[1..], false),
         "c++" => toolchain::cc_main(&args[1..], true),
         "version" | "--version" => {
-            println!("ampoule {VERSION} ({TARGET}, ERTS {ERTS_VSN})");
+            println!("ampoule {VERSION} ({TARGET}, {})", engines::describe());
             Ok(())
         },
         "release" => {
@@ -245,13 +245,15 @@ fn cli_main(stub: &'static [u8], args: &[String]) -> Result<()> {
                 _ => (None, &args[2..]),
             };
             let info = ReleaseInfo::from_dir(&release)?;
-            pack::check_erts(&info, ERTS_VSN)?;
-            let manifest = Manifest::new(&info, load_config(config_path.as_deref())?);
+            let source = engines::for_release(&info)?;
+            let mut manifest = Manifest::new(&info, load_config(config_path.as_deref())?);
+            manifest.engine_erts = source.erts_vsn.into();
+            let engine = engines::Packed { native: Box::leak(source.native(TARGET)?.into_boxed_slice()), crypto: source.crypto };
             let mut reinvoke = vec!["run".to_string(), release.display().to_string()];
             if let Some(c) = &config_path {
                 reinvoke.extend(["--config".to_string(), c.display().to_string()]);
             }
-            app_main(App { manifest, image: Image::Dir(release), engine: None, reinvoke }, rest)
+            app_main(App { manifest, image: Image::Dir(release), engine, reinvoke }, rest)
         },
         "-h" | "--help" | "help" => cli_usage(),
         other => bail!("unknown command {other} (see ampoule --help)"),
@@ -281,9 +283,9 @@ fn load_config(path: Option<&Path>) -> Result<Config> {
 }
 
 /// Marks this runtime's build. Packing only builds on a runtime with the same mark: one from
-/// another ampoule version could not load the engine precompiled for it.
+/// another ampoule version could not load the engine compiled for it. Any OTP's engine runs on it.
 #[used]
-static RUNTIME_ID: &[u8] = concat!("\0ampoule runtime ", env!("CARGO_PKG_VERSION"), " erts ", env!("AMPOULE_ERTS_VSN"), "\0").as_bytes();
+static RUNTIME_ID: &[u8] = concat!("\0ampoule runtime ", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 fn same_runtime(stub: &[u8]) -> bool {
     stub.windows(RUNTIME_ID.len()).any(|w| w == RUNTIME_ID)
@@ -316,7 +318,7 @@ fn stub_for(own: &'static [u8], target: &str, a: &PackArgs) -> Result<&'static [
     };
     let bytes: &'static [u8] = Box::leak(std::fs::read(&path).with_context(|| format!("runtime for {target}: {}", path.display()))?.into_boxed_slice());
     if !same_runtime(bytes) {
-        bail!("{} is not the runtime of this ampoule ({VERSION}, ERTS {ERTS_VSN}): use ampoule-{target} from the same release", path.display());
+        bail!("{} is not the runtime of this ampoule ({VERSION}): use ampoule-{target} from the same release", path.display());
     }
     Ok(pack::split(bytes)?.0)
 }
@@ -348,11 +350,12 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
         }
     }
 
-    pack::check_erts(&info, ERTS_VSN)?;
+    let source = engines::for_release(&info)?;
     let mut config = load_config(a.config.as_deref())?;
     // How to build the NIFs: for packing only, so it stays out of the manifest.
     let nif_builds = std::mem::take(&mut config.nifs);
     let mut manifest = Manifest::new(&info, config);
+    manifest.engine_erts = source.erts_vsn.into();
     let (image, stats) = pack::build_rootfs(release)?;
 
     // NIFs: rebuilt for wasm and linked into an engine carried by the payload.
@@ -365,7 +368,7 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
             let (project, mix_env) = project.with_context(|| {
                 format!("the release has native code ({native_list}) to rebuild for wasm, but its Mix project was not found; run `ampoule release` in the project, or pass --allow-native")
             })?;
-            let tc = toolchain::Toolchain::locate()?;
+            let tc = toolchain::Toolchain::locate(Some(source))?;
             let natives = nif::natives(&stats.foreign_native);
             let linked = (|| -> Result<_> {
                 let built = nif::build(&project, &mix_env, &natives, &nif_builds, &tc)?;
@@ -395,9 +398,10 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
         }
     }
     eprintln!(
-        "==> {} {}: {} files, {:.1} MiB → {:.1} MiB image ({} paths pruned{})",
+        "==> {} {} on OTP {}: {} files, {:.1} MiB → {:.1} MiB image ({} paths pruned{})",
         info.name,
         info.vsn,
+        source.otp,
         stats.files,
         stats.bytes as f64 / 1_048_576.0,
         image.len() as f64 / 1_048_576.0,
@@ -413,14 +417,14 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
             }
         }
         let out = out_dir.join(format!("{}-{target}", info.name));
-        let engine = match &engine_wasm {
+        let native = match &engine_wasm {
             Some(wasm) => {
                 eprintln!("==> precompiling the engine for {target}");
-                Some(nif::precompile(wasm, target)?)
+                nif::precompile(wasm, target)?
             },
-            None => None,
+            None => source.native(target)?,
         };
-        pack::write_binary(stub, &image, engine.as_deref(), &manifest, &out)?;
+        pack::write_binary(stub, &image, &engines::pack(&native, source.crypto), &manifest, &out)?;
         // An arm64 stub comes back signed with its payload in a section (pack::write_binary). An
         // appended payload is outside what a signature covers, and this only refreshes the stub's.
         if target.ends_with("-darwin") && !macho::is_arm64(stub) && cfg!(target_os = "macos") {
@@ -969,7 +973,7 @@ fn info(app: &App) -> Result<()> {
         },
         Image::Dir(d) => println!("files:     {} (not packed)", d.display()),
     }
-    println!("runtime:   ampoule {VERSION} for {TARGET}, ERTS {ERTS_VSN} (release built for {})", m.erts_vsn);
+    println!("runtime:   ampoule {VERSION} for {TARGET}, ERTS {} (release built for {})", m.engine_erts, m.erts_vsn);
     if let Some(main) = &m.main {
         println!("main:      {main} (the runtime's commands: --vm <command>)");
     }
@@ -1004,9 +1008,9 @@ fn info(app: &App) -> Result<()> {
     Ok(())
 }
 
-/// The engine: `AMPOULE_ENGINE`, else the payload's or the built-in one. `writable` are the host
-/// paths the app can write, where the native engine cache must not be.
-fn load_engine(engine: &Engine, packed: Option<&'static [u8]>, cache: &native_cache::Setting, writable: &[&Path]) -> Result<Module> {
+/// The engine: `AMPOULE_ENGINE`, else the app's. `writable` are the host paths the app can write,
+/// where the native engine cache must not be.
+fn load_engine(engine: &Engine, packed: &'static [u8], cache: &native_cache::Setting, writable: &[&Path]) -> Result<Module> {
     if let Some(path) = std::env::var_os("AMPOULE_ENGINE") {
         let path = PathBuf::from(path);
         #[cfg(feature = "compiler")]
@@ -1014,7 +1018,7 @@ fn load_engine(engine: &Engine, packed: Option<&'static [u8]>, cache: &native_ca
         #[cfg(not(feature = "compiler"))]
         anyhow::bail!("AMPOULE_ENGINE={}: this ampoule runs only precompiled engines (built without the `compiler` feature)", path.display());
     }
-    let (digest, compressed) = native_cache::split(packed.unwrap_or(ENGINE)).context("the engine is damaged")?;
+    let (digest, compressed) = native_cache::split(packed).context("the engine is damaged")?;
     // Mapped from a file the first start writes (native_cache): clean pages the kernel can reclaim,
     // instead of a private copy of the whole engine.
     let mut decompressed = None;
@@ -1028,9 +1032,9 @@ fn load_engine(engine: &Engine, packed: Option<&'static [u8]>, cache: &native_ca
         Some(native) => native,
         None => zstd::bulk::decompress(compressed, 512 << 20)?,
     };
-    // SAFETY: these bytes come from this binary (build.rs) or its own payload (nif::precompile),
-    // both produced by wasmtime with engine::config() for this target; the engine checks the
-    // version and configuration header before using them.
+    // SAFETY: these bytes come from this binary's own payload, or for `ampoule run` from
+    // Source::native: nif::precompile's either way, produced by wasmtime with
+    // engine::config() for this target; the engine checks the version and configuration header before using them.
     unsafe { Module::deserialize(engine, &native) }.map_err(|e| anyhow::anyhow!("loading the engine: {e:?}"))
 }
 
@@ -1145,14 +1149,14 @@ fn sweep_stale_tmps(base: &Path) {
 /// Files the runtime adds next to the release: sys.config overrides and the resolver
 /// configuration. os_mon's services all run port programs (memsup, cpu_sup, df), which would run
 /// on the host and report on it rather than on the VM, when the host can run them at all.
-fn write_overlay(tmp: &Path) -> Result<()> {
+fn write_overlay(tmp: &Path, crypto: &[u8]) -> Result<()> {
     let dir = tmp.join(".ampoule");
     std::fs::write(
         dir.join("overlay.config"),
         "[{os_mon, [{start_disksup, false}, {start_memsup, false}, {start_cpu_sup, false}, {start_os_sup, false}]}].\n",
     )?;
     std::fs::write(dir.join("inetrc"), "{lookup, [file, dns]}.\n")?;
-    std::fs::write(dir.join("crypto.beam"), CRYPTO_BEAM)?;
+    std::fs::write(dir.join("crypto.beam"), crypto)?;
     Ok(())
 }
 
@@ -1252,7 +1256,7 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
         Some(setting) => setting.clone(),
         None => m.native_cache.as_deref().map(native_cache::Setting::parse).transpose()?.unwrap_or_default(),
     };
-    let module = load_engine(&engine, app.engine, &cache, &writable)?;
+    let module = load_engine(&engine, app.engine.native, &cache, &writable)?;
     let mut mem_ty = module
         .imports()
         .find_map(|i| match (i.module(), i.name(), i.ty()) {
@@ -1268,7 +1272,7 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     let memory = SharedMemory::new(&engine, mem_ty)?;
 
     let tmp = private_tmp(o)?;
-    write_overlay(&tmp)?;
+    write_overlay(&tmp, app.engine.crypto)?;
     let app_backend = match &app.image {
         Image::Packed(bytes) => Backend::Embedded(Arc::new(vfs::RootFs::parse(bytes)?)),
         Image::Dir(dir) => Backend::Host { path: dir.clone(), ro: true },

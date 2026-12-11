@@ -16,8 +16,8 @@ matches the task before giving detailed answers (see "Where to look" below).
 
 ## Before you start
 
-- The packing machine needs Elixir and Erlang/OTP 28. The release must be built with OTP 28,
-  the runtime's major; `ampoule version` shows it, and packing refuses a mismatch.
+- The packing machine needs Elixir and Erlang/OTP 27, 28 or 29. Packing finds which one built the
+  release; `ampoule version` lists the majors it packs, and it refuses any other.
 - Check that ampoule is installed: `ampoule version`. If not, install it. The script detects the
   machine, installs into `~/ampoule` with every platform's runtime (so any `--target` works), and
   checks each file against the release's checksums; `AMPOULE_VERSION=0.1.12` before `sh` pins a
@@ -90,7 +90,7 @@ call `File.cd(System.get_env("PWD"))` before using relative paths.
 Other tasks:
 
 - NIFs (C, C++, Rust/Rustler) are rebuilt for wasm during `ampoule release`. The packing machine
-  needs wasi-sdk 34 exactly and the NIF kit (in the release archive as `kit/`); Rust also needs
+  needs wasi-sdk 34 exactly and the NIF kit (both downloaded by packing); Rust also needs
   `rustup target add wasm32-wasip1-threads`. Return errors from Rust instead of panicking: a panic
   aborts the VM.
 - Clustering: `./my_app --node my_app@10.0.0.5 start` with `RELEASE_COOKIE` set. No epmd is
@@ -129,8 +129,8 @@ Other tasks:
 | the app cannot bind a port | the port is not in `[network] listen` / `--listen` |
 | `no runtime for <target>: ... could not download ...` | packing could not fetch the runtime: check the network and that `curl` is on `PATH`, or put `ampoule-<target>` from the same release next to `ampoule` (`AMPOULE_NO_FETCH=1` means it never downloads) |
 | `... is not the runtime of this ampoule ...: use ampoule-<target> from the same release` | the lean runtime next to `ampoule` is from another version: replace it with the one from the same release, or pass `--stub <target>=FILE` |
-| packing refuses the release's ERTS | the release was built with another OTP major: build it with OTP 28 |
-| NIF build fails or wrong LLVM | install wasi-sdk 34 next to `ampoule` (as `wasi-sdk/`) or set `AMPOULE_WASI_SDK`; keep `kit/` next to `ampoule` or set `AMPOULE_KIT` |
+| packing refuses the release's ERTS | the release was built with an OTP major ampoule has no engine for: build it with OTP 27, 28 or 29 |
+| NIF build fails or wrong LLVM | install wasi-sdk 34 next to `ampoule` (as `wasi-sdk/`) or set `AMPOULE_WASI_SDK`; run `ampoule setup`, or set `AMPOULE_KIT` to this OTP's kit |
 | TLS connections fail | no CA bundle on the host (e.g. `FROM scratch`): add one, or set `AMPOULE_CA_BUNDLE` |
 | the VM crashed | the runtime prints where it kept `erl_crash.dump` (in the run's private `/tmp`) |
 | anything else | rerun with `AMPOULE_TRACE=1` to log path resolution, refused programs and distribution setup |

@@ -17,14 +17,10 @@ permissions:
 # pull requests push main's out of the repository's 10 GB.
 jobs:
   engine:
-    uses: ./.github/workflows/engine.yml
-
-  # The other OTP majors ampoule is tested on: see `compat`.
-  engine-otp:
     strategy:
       fail-fast: false
       matrix:
-        otp: ["27", "29"]
+        otp: ["27", "28", "29"]
     uses: ./.github/workflows/engine.yml
     with:
       otp: ${{ matrix.otp }}
@@ -41,8 +37,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine-otp28
-          path: build/engine
+          pattern: otp*
+          path: build/engines
 
       - uses: dtolnay/rust-toolchain@v1
         with:
@@ -74,8 +70,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine-otp28
-          path: build/engine
+          pattern: otp*
+          path: build/engines
 
       - uses: dtolnay/rust-toolchain@v1
         with:
@@ -122,12 +118,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine-otp28
-          path: build/engine
+          pattern: otp*
+          path: build/engines
 
       - uses: actions/download-artifact@v8
         with:
-          name: ampoule-otp28-${{ matrix.os }}
+          name: ampoule-${{ matrix.os }}
           path: runner/target/release
 
       - name: Make the binaries executable
@@ -182,12 +178,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine-otp28
-          path: build/engine
+          pattern: otp*
+          path: build/engines
 
       - uses: actions/download-artifact@v8
         with:
-          name: ampoule-otp28-${{ matrix.os }}
+          name: ampoule-${{ matrix.os }}
           path: runner/target/release
 
       - name: Make the binaries executable
@@ -214,42 +210,29 @@ jobs:
       - name: End-to-end suite
         run: elixir scripts/examples.exs ${{ matrix.examples }}
 
-  build-otp:
-    needs: engine-otp
-    # One OTP's engine failing does not stop the other's.
-    if: ${{ !cancelled() && needs.engine-otp.result != 'skipped' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        otp: ["27", "29"]
-    uses: ./.github/workflows/build.yml
-    with:
-      otp: ${{ matrix.otp }}
-      os: ubuntu-24.04
-      target: x86_64-linux
+
 
   # Every feature (scripts/features.exs) on every Erlang/OTP and Elixir: each OTP major's oldest
-  # release with the oldest Elixir that runs on it, and its newest with every Elixir. The engine is
-  # the same wasm on every platform, so macOS runs one of them. A major whose build failed fails
-  # here too, without hiding the others' results.
+  # release with the oldest Elixir that runs on it, and its newest with every Elixir. They all run
+  # the same ampoule, which picks the engine. The engine is the same wasm on every platform, so
+  # macOS runs one of them.
   compat:
-    needs: [build, build-otp]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, engine: "27", otp: "27.0", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, engine: "27", otp: "27.3.4.21", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, engine: "27", otp: "27.3.4.21", elixir: "1.19.7" }
-          - { os: ubuntu-24.04, engine: "27", otp: "27.3.4.21", elixir: "1.20.5" }
-          - { os: ubuntu-24.04, engine: "28", otp: "28.0", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, engine: "28", otp: "28.5.0.10", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, engine: "28", otp: "28.5.0.10", elixir: "1.19.7" }
-          - { os: ubuntu-24.04, engine: "28", otp: "28.5.0.10", elixir: "1.20.5" }
-          - { os: ubuntu-24.04, engine: "29", otp: "29.0", elixir: "1.20.5" }
-          - { os: ubuntu-24.04, engine: "29", otp: "29.2", elixir: "1.20.5" }
-          - { os: macos-15, engine: "28", otp: "28.5.0.9", elixir: "1.20.5" }
+          - { os: ubuntu-24.04, otp: "27.0", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, otp: "27.3.4.21", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, otp: "27.3.4.21", elixir: "1.19.7" }
+          - { os: ubuntu-24.04, otp: "27.3.4.21", elixir: "1.20.5" }
+          - { os: ubuntu-24.04, otp: "28.0", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, otp: "28.5.0.10", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, otp: "28.5.0.10", elixir: "1.19.7" }
+          - { os: ubuntu-24.04, otp: "28.5.0.10", elixir: "1.20.5" }
+          - { os: ubuntu-24.04, otp: "29.0", elixir: "1.20.5" }
+          - { os: ubuntu-24.04, otp: "29.2", elixir: "1.20.5" }
+          - { os: macos-15, otp: "28.5.0.9", elixir: "1.20.5" }
     name: features (OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -269,12 +252,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine-otp${{ matrix.engine }}
-          path: build/engine
+          pattern: otp*
+          path: build/engines
 
       - uses: actions/download-artifact@v8
         with:
-          name: ampoule-otp${{ matrix.engine }}-${{ matrix.os }}
+          name: ampoule-${{ matrix.os }}
           path: runner/target/release
 
       - name: Make the binaries executable

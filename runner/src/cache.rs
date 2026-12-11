@@ -1,4 +1,5 @@
-//! Relinked engines, kept between packs. Linking beam.wasm with a project's NIFs takes seconds of
+//! Engines, kept between packs: those compiled for a target (`native_dir`), and those relinked
+//! with a project's NIFs. Linking beam.wasm with a project's NIFs takes seconds of
 //! LTO, and its output depends only on what the link reads, so an engine is stored under a hash
 //! of exactly that: the kit, the wasi-sdk, this ampoule, and each NIF's archive and settings.
 
@@ -16,6 +17,44 @@ const KEEP: usize = 8;
 /// `~/.cache/ampoule/engines`, or none with `AMPOULE_NO_CACHE` set (to anything but `0`).
 pub fn dir() -> Option<PathBuf> {
     root().map(|r| r.join("engines"))
+}
+
+/// Compiled engines kept: one per OTP major and target packed for, for an ampoule or two.
+const KEEP_NATIVE: usize = 16;
+
+/// `~/.cache/ampoule/compiled`, for `ampoule`'s own engines compiled for a target; or none, as `dir`.
+pub fn native_dir() -> Option<PathBuf> {
+    root().map(|r| r.join("compiled"))
+}
+
+/// The key of an engine compiled for `target`. This executable decides everything else about it:
+/// it holds the engine and the compiler.
+pub fn native_key(otp: &str, target: &str) -> Result<String> {
+    let mut h = Sha256::new();
+    field(&mut h, b"ampoule-native-1");
+    field(&mut h, crate::pack::self_bytes()?);
+    field(&mut h, otp.as_bytes());
+    field(&mut h, target.as_bytes());
+    Ok(hex(h))
+}
+
+/// The compiled engine stored under `key`. It is packed into apps, so it is checked whole.
+pub fn get_native(dir: &Path, key: &str) -> Option<Vec<u8>> {
+    let path = dir.join(format!("{key}.native"));
+    let mut stored = std::fs::read(&path).ok()?;
+    if !stored.split_first_chunk::<32>().is_some_and(|(sum, rest)| Sha256::digest(rest).to_vec() == sum) {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    touch(&path);
+    Some(stored.split_off(32))
+}
+
+/// Store a compiled engine under `key`, after its SHA-256.
+pub fn put_native(dir: &Path, key: &str, native: &[u8]) {
+    let mut stored = Sha256::digest(native).to_vec();
+    stored.extend_from_slice(native);
+    store(dir, key, "native", &stored, KEEP_NATIVE);
 }
 
 /// `~/.cache/ampoule/rust/<app>-<hash>`, where the Rust NIF at `krate` builds: one directory per
@@ -120,37 +159,47 @@ pub fn get(dir: &Path, key: &str) -> Option<Vec<u8>> {
         let _ = std::fs::remove_file(&path);
         return None;
     }
-    if let Ok(f) = std::fs::File::options().append(true).open(&path) {
-        let _ = f.set_modified(std::time::SystemTime::now());
-    }
+    touch(&path);
     Some(wasm)
 }
 
-/// Store `wasm` under `key`: written to a temporary file and renamed, so a pack running at the
-/// same time never reads half an engine. Failing to store only costs the next pack a link.
+/// Store `wasm` under `key`.
 pub fn put(dir: &Path, key: &str, wasm: &[u8]) {
-    let store = || -> std::io::Result<()> {
+    store(dir, key, "wasm", wasm, KEEP);
+}
+
+/// Mark a stored engine as recently used.
+fn touch(path: &Path) {
+    if let Ok(f) = std::fs::File::options().append(true).open(path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Store `<key>.<ext>`: written to a temporary file and renamed, so a pack running at the same
+/// time never reads half an engine. Failing to store only costs the next pack the work.
+fn store(dir: &Path, key: &str, ext: &str, bytes: &[u8], keep: usize) {
+    let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join(format!(".{key}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, wasm)?;
-        std::fs::rename(&tmp, dir.join(format!("{key}.wasm"))).inspect_err(|_| {
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, dir.join(format!("{key}.{ext}"))).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
     };
-    if let Err(e) = store() {
+    if let Err(e) = write() {
         eprintln!("==> not caching the engine: {e}");
         return;
     }
-    prune(dir, KEEP);
+    prune(dir, ext, keep);
 }
 
-/// Keep the `keep` most recently used engines.
-fn prune(dir: &Path, keep: usize) {
+/// Keep the `keep` most recently used engines (`.<ext>` files).
+fn prune(dir: &Path, ext: &str, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut engines: Vec<(std::time::SystemTime, PathBuf)> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "wasm"))
+        .filter(|p| p.extension().is_some_and(|x| x == ext))
         .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .collect();
     engines.sort_by_key(|e| std::cmp::Reverse(e.0));
@@ -161,7 +210,7 @@ fn prune(dir: &Path, keep: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{get, keyed_dir, prune, put, rust_dir_in, rust_key};
+    use super::{get, get_native, keyed_dir, prune, put, put_native, rust_dir_in, rust_key};
     use crate::toolchain::Toolchain;
     use std::path::Path;
 
@@ -186,6 +235,20 @@ mod tests {
     }
 
     #[test]
+    fn a_compiled_engine_comes_back_and_a_damaged_one_does_not() {
+        let d = scratch("native");
+        assert!(get_native(&d, "k").is_none());
+        put_native(&d, "k", b"code");
+        assert_eq!(get_native(&d, "k").as_deref(), Some(&b"code"[..]));
+        let path = d.join("k.native");
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(get_native(&d, "k").is_none() && !path.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn only_the_most_recently_used_engines_are_kept() {
         let d = scratch("prune");
         std::fs::create_dir_all(&d).unwrap();
@@ -197,7 +260,7 @@ mod tests {
             f.set_modified(now - std::time::Duration::from_secs(100 - i)).unwrap();
         }
         std::fs::write(d.join("notes.txt"), b"").unwrap();
-        prune(&d, 2);
+        prune(&d, "wasm", 2);
         let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["3.wasm", "4.wasm", "notes.txt"]);

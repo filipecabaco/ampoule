@@ -1,5 +1,5 @@
 # Builds the engine (ERTS for wasm, and the kit NIFs are linked against) for one OTP major and
-# uploads it as the `engine-otp<major>` artifact. The engine is the same wasm for every platform,
+# uploads it as the `otp<major>` artifact, for build/engines. The engine is the same wasm for every platform,
 # so it is built once, on Linux, and reused from the cache until its inputs change.
 name: engine
 
@@ -9,7 +9,7 @@ on:
       otp:
         description: The OTP major, one of scripts/engine.exs's @otps
         type: string
-        default: "28"
+        required: true
 
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/cache@v6
         id: cache
         with:
-          path: build/engine
+          path: build/engines/otp${{ inputs.otp }}
           key: engine-otp${{ inputs.otp }}-${{ hashFiles('scripts/engine.exs', 'engine/**') }}
 
       - uses: erlef/setup-beam@v1.24.1
@@ -36,15 +36,12 @@ jobs:
           elixir-version: "1.20.5"
           version-type: strict
 
-      # A major other than the default one is built in build/engine-<major>.
       - name: Build the engine
         if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          elixir scripts/engine.exs --otp ${{ inputs.otp }}
-          [ -d build/engine ] || mv build/engine-${{ inputs.otp }} build/engine
+        run: elixir scripts/engine.exs --otp ${{ inputs.otp }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: engine-otp${{ inputs.otp }}
-          path: build/engine
+          name: otp${{ inputs.otp }}
+          path: build/engines/otp${{ inputs.otp }}
           if-no-files-found: error

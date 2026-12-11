@@ -1,8 +1,9 @@
 # On a version tag: build ampoule for every target and publish a GitHub release with, per target,
-# a tarball (ampoule, the lean runtime, the NIF kit, on macOS the iOS runtime, LICENSE, NOTICE,
-# README.md) under a versioned
-# and an unversioned name, and the bare lean runtime (built without Cranelift: what packed apps
-# start from, also for cross-target packing), plus SHA256SUMS.
+# a tarball (ampoule with the engine of every OTP major, the lean runtime, on macOS the iOS
+# runtime, LICENSE, NOTICE, README.md) under a versioned and an unversioned name, and the bare
+# lean runtime (no engine or Cranelift: what packed apps start from, also for cross-target
+# packing); the NIF kit of each OTP major, which packing downloads for an app with NIFs; and
+# SHA256SUMS.
 name: release
 
 on:
@@ -14,7 +15,12 @@ permissions:
 
 jobs:
   engine:
+    strategy:
+      matrix:
+        otp: ["27", "28", "29"]
     uses: ./.github/workflows/engine.yml
+    with:
+      otp: ${{ matrix.otp }}
 
   ios:
     uses: ./.github/workflows/ios.yml
@@ -35,8 +41,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine-otp28
-          path: build/engine
+          pattern: otp*
+          path: build/engines
 
       # `ampoule pack --target ios` reads it from ios/ next to the binary.
       - uses: actions/download-artifact@v8
@@ -68,7 +74,7 @@ jobs:
           cp "runner/target/${{ matrix.target }}/release/ampoule" "dist/$pkg/"
           # The lean runtime (no Cranelift), next to ampoule: packed apps start from it.
           cp "runner/target/lean/${{ matrix.target }}/release/ampoule" "dist/$pkg/ampoule-${{ matrix.name }}"
-          cp -R build/engine/kit "dist/$pkg/kit"
+
           if [ -d build/ios/runtime ]; then cp -R build/ios/runtime "dist/$pkg/ios"; fi
           cp -R LICENSE NOTICE README.md docs "dist/$pkg/"
           tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
@@ -80,9 +86,11 @@ jobs:
           rm -rf dist/latest
           cp "runner/target/lean/${{ matrix.target }}/release/ampoule" "dist/ampoule-${{ matrix.name }}"
 
-      - name: Check the binary runs
+      - name: Check the binaries run
         if: matrix.name != 'x86_64-darwin'
-        run: dist/ampoule-${{ matrix.name }} version
+        run: |
+          dist/ampoule-${{ matrix.name }} version
+          runner/target/${{ matrix.target }}/release/ampoule version | grep "OTP 27, 28, 29"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -101,6 +109,18 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: otp*
+          path: engines
+
+      # The same on every platform. setup.rs downloads them.
+      - name: Package the NIF kits
+        run: |
+          for engine in engines/otp*; do
+            tar -C "$engine" -czf "dist/ampoule-kit-$(basename "$engine").tar.gz" kit
+          done
 
       - name: Create the release
         env:

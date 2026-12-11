@@ -2,12 +2,12 @@
 # Rust comes from runner/rust-toolchain.toml (rustup).
 
 [tools]
-erlang = "28.5.0.9"     # the engine's OTP major: the engine build and packed releases need it
+erlang = "28.5.0.9"     # one of the majors ampoule packs: the engine is built for it
 elixir = "1.20.5-otp-28"
 
 [env]
 AMPOULE_WASI_SDK = "{{config_root}}/build/wasi-sdk"
-AMPOULE_KIT = "{{config_root}}/build/engine/kit"
+AMPOULE_KIT = "{{config_root}}/build/engines/otp28/kit"
 
 [tasks.engine]
 description = "Build the engine (ERTS for wasm) and the NIF kit into build/"

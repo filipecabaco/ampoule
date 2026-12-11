@@ -9,11 +9,11 @@ defmodule Features.Packs do
   def out(name), do: Path.expand("_build/packs/#{name}")
   def bin(name), do: Path.join(out(name), "features-#{target()}")
 
-  @doc "This ampoule's target and ERTS version, from `ampoule version`."
+  @doc "This ampoule's target and the OTP majors it packs, from `ampoule version`."
   def version do
     {text, 0} = System.cmd(ampoule(), ["version"])
-    [_, target, erts] = Regex.run(~r/\((\S+), ERTS ([\d.]+)\)/, text)
-    %{target: target, erts: erts}
+    [_, target, otps] = Regex.run(~r/\((\S+), OTP ([\d, ]+)\)/, text)
+    %{target: target, otps: String.split(otps, ", ")}
   end
 
   def target, do: version().target

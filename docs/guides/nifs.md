@@ -16,7 +16,7 @@ The packing machine needs wasi-sdk and the NIF kit. The machine that runs the bi
 Building NIFs needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) 34 and the engine
 kit. It has to be 34 exactly: the kit is LLVM bitcode, for link-time optimisation of the relinked
 engine, and only the LLVM it was built with (23.1.0) can link it. `ampoule` says so if it finds
-another. Release archives include the kit as `kit/`.
+another. There is a kit for each OTP major, and packing uses the one of the app's.
 
 Nothing to do by hand: packing downloads whichever is missing into `~/.cache/ampoule` (or under
 `$XDG_CACHE_HOME`) the first time it needs them, and every project on the machine shares them. To
@@ -27,10 +27,10 @@ ampoule setup
 ```
 
 The wasi-sdk is the pinned release from GitHub, checked against its SHA-256, in
-`wasi-sdk-34.0/`. The kit comes from this version's own release archive, checked against the
-release's `SHA256SUMS`. `AMPOULE_NO_FETCH=1` turns every download off, packing's included. A
+`wasi-sdk-34.0/`. The kit is this version's own release's `ampoule-kit-otp<major>.tar.gz`, checked
+against the release's `SHA256SUMS`; `ampoule setup` fetches the kit of every OTP major. `AMPOULE_NO_FETCH=1` turns every download off, packing's included. A
 development build has no release to take the kit from: build it with `scripts/engine.exs` and set
-`AMPOULE_KIT` to `build/engine/kit`.
+`AMPOULE_KIT` to `build/engines/otp<major>/kit`.
 
 When one is not found, the error lists every place `ampoule` looked and the fixes.
 

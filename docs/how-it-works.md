@@ -32,8 +32,10 @@ entitlement lets it run code mapped from an unsigned file; the engine loads in m
   Every frame is compressed with a zstd dictionary trained on the release's own files and stored
   in the image, so the many small `.beam` files share what they have in common and each file is
   still read on its own.
-- The engine section exists only when the app has NIFs: `beam.wasm` relinked with them and
-  precompiled for the binary's target. Without it, the built-in engine runs.
+- The engine section is the engine of the OTP major the release was built with, precompiled for the
+  binary's target. `ampoule` carries one for each major as portable wasm. When the app has NIFs,
+  it is relinked with them first. With it goes OTP's `crypto` module of the same patch release,
+  which runs instead of the release's, because its NIFs are the engine's.
 - The manifest is the release's name and versions, whether it includes Elixir, the NIFs, and
   `ampoule.toml` as packed: commands, `serve`, `main`, environment defaults, the network and
   process policy, distribution, mounts, `home` and the VM settings.

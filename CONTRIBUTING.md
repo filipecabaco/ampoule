@@ -7,7 +7,7 @@ checks and built under `build/`, which is not checked in.
 
 ```sh
 mise install                 # Erlang/OTP 28 and Elixir (see mise.toml); Rust via runner/rust-toolchain.toml
-mise run engine              # build/engine: ERTS for wasm, and the NIF kit   (elixir scripts/engine.exs)
+mise run engine              # build/engines/otp28: ERTS for wasm, and the NIF kit   (elixir scripts/engine.exs)
 mise run build               # runner/target/release/ampoule                (cargo build --release)
 mise run ios                 # build/ios: the iOS runtime; macOS with Xcode  (elixir scripts/ios.exs)
 mise run lint                # rustfmt, clippy
@@ -31,7 +31,7 @@ Elixir on `PATH`, set those two variables, and run the commands in parentheses.
 | `openssl` | OpenSSL for wasm (`build/openssl`) |
 | `aos` | `libaos.a` from `engine/ampoule-os` |
 | `erts` | ERTS from a fresh OTP tree with `engine/patches/erts-wasi.patch` applied |
-| `kit` | `build/engine/beam.wasm`, `build/engine/erts_vsn` and `build/engine/kit` |
+| `kit` | `build/engines/otp<major>`: `beam.wasm`, `erts_vsn`, `crypto.beam` and `kit/` |
 
 ERTS is always built from a fresh tree. OTP's Makefiles do not track compiler flags, so objects left
 over from an earlier configuration keep its feature macros. The patch also fixes OTP's static crypto
@@ -44,12 +44,12 @@ objects are therefore LLVM bitcode, and `kit.json` records the LLVM version that
 `runner/src/engine_target.rs` (`for_target`) holds the CPU features each target's precompiled
 engine may assume.
 
-The runner builds two ways. By default it has the `compiler` feature (Cranelift): it packs, and it
-precompiles engines relinked with NIFs. `cargo build --release --no-default-features` is the lean
-runtime, about 8 MiB smaller, which only loads precompiled engines: releases ship it as
+The runner builds two ways. By default it has the `compiler` feature (Cranelift, and the engines):
+it packs, precompiling the engine. `cargo build --release --no-default-features` is the lean
+runtime, which only loads the precompiled engine in its payload: releases ship it as
 `ampoule-<target>`, and packing starts apps from it when it sits next to `ampoule`. Precompiled
-code loads into either, since `engine.rs`, the configuration both share with `build.rs`, sets
-nothing Cranelift-specific. CI lints and builds both, and runs the smoke test and the examples on
+code loads into either, since `engine.rs`, the configuration both share, sets nothing
+Cranelift-specific. CI lints and builds both, and runs the smoke test and the examples on
 the lean runtime.
 
 To change ERTS, unpack OTP somewhere, apply the patch, make the change, and write the patch back with
@@ -68,8 +68,8 @@ where `MADV_DONTNEED` leaves them resident. The runtime turns ERTS's per-schedul
 (`-MMmcs 0`, in `main.rs`); for an app that turns it back on, the patch has `erl_mseg.c` empty the
 cache and retry when the memory limit is reached.
 
-The runner's `build.rs` precompiles `build/engine/beam.wasm` (or `AMPOULE_BEAM`) for the target
-and embeds it in the binary.
+The runner's `build.rs` embeds every engine in `build/engines` (or `AMPOULE_ENGINES`) in `ampoule`,
+as compressed wasm. Packing compiles the one a release needs (`runner/src/engines.rs`).
 
 Packing caches the engine relinked with an app's NIFs (`runner/src/cache.rs`). The key covers the
 kit, the wasi-sdk and the `ampoule` version, but not the code in `runner/src/nif.rs` that drives
@@ -102,20 +102,21 @@ A feature is a row of `@features` in `scripts/features.exs`, and passes when eve
 it (`@tag feature: "mounts"`) does. One with no test fails, so a new feature needs both a row and a
 test: in `test/features`, or in the example that shows it.
 
-The engine builds on each OTP major in `@otps` in `scripts/engine.exs` (`--otp 29`, with a host
-Erlang/OTP of that major); releases ship the default one.
+There is an engine for each OTP major in `@otps` in `scripts/engine.exs`, built with a host
+Erlang/OTP of that major (`--otp 29`). Releases ship them all; one is enough to work on.
 
 ## Releasing
 
 Bump `version` in `runner/Cargo.toml`, move the `Unreleased` entries in `CHANGELOG.md` under the new
 version, and push a `v*` tag. `.github/workflows/release.yml` builds `ampoule` and the lean runtime
-for all four targets, with the engine from `engine.yml` and the iOS runtime from `ios.yml`, and
+for all four targets, with the engines from `engine.yml` and the iOS runtime from `ios.yml`, and
 publishes a GitHub release with:
 
 - `ampoule-<version>-<target>.tar.gz` per target, and the same archive as `ampoule-<target>.tar.gz`
-  unpacking to `ampoule/`. Each holds `ampoule`, the lean runtime `ampoule-<target>`, `kit/`,
+  unpacking to `ampoule/`. Each holds `ampoule`, the lean runtime `ampoule-<target>`,
   LICENSE, NOTICE, README.md and `docs/`; the macOS ones also hold `ios/`.
 - the lean runtime on its own as `ampoule-<target>`, for packing for another target.
+- the NIF kits, as `ampoule-kit-otp<major>.tar.gz`.
 - `SHA256SUMS`.
 
 `.github/workflows/pages.yml` publishes `site/` to GitHub Pages on every push to `main`.
@@ -148,8 +149,9 @@ publishes a GitHub release with:
 | `fetch.rs` | the lean runtime of another target, downloaded from the same release when packing needs it |
 | `ios.rs` | `--target ios`: a release and ERTS for an iPhone or iPad app |
 | `dist.rs` | Erlang distribution: node name, cookie, epmd or a fixed port, and the `remote`/`rpc` client |
-| `engine.rs` | wasmtime configuration, shared with `build.rs` |
-| `engine_target.rs` | Cranelift settings for precompiling the engine for a target (`build.rs`, and NIF engines with the `compiler` feature) |
+| `engines.rs` | the engine of each OTP major, and choosing a release's |
+| `engine.rs` | wasmtime configuration |
+| `engine_target.rs` | Cranelift settings for precompiling the engine for a target (with the `compiler` feature) |
 | `kernel.rs` | fd table, mount table, path resolution |
 | `hostfs.rs` | host-backed paths, walked one component at a time without leaving the guest's view |
 | `wasi.rs` | `wasi_snapshot_preview1` |

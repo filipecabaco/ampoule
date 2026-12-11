@@ -9,8 +9,8 @@
 #   --network         also check an outbound TLS connection (needs internet access)
 #   --keep            leave build/smoke in place
 #
-# Needs Elixir with the engine's OTP major on PATH, and wasi-sdk plus the kit for the NIF
-# (AMPOULE_WASI_SDK / AMPOULE_KIT, default build/wasi-sdk and build/engine/kit).
+# Needs Elixir with an OTP major ampoule packs on PATH, and wasi-sdk plus the kit for the NIF
+# (AMPOULE_WASI_SDK / AMPOULE_KIT, default build/wasi-sdk and this OTP's kit in build/engines).
 
 defmodule Smoke do
   @root Path.expand("..", __DIR__)
@@ -27,7 +27,7 @@ defmodule Smoke do
     env = [
       {"MIX_ENV", "prod"},
       {"AMPOULE_WASI_SDK", System.get_env("AMPOULE_WASI_SDK", Path.join(@root, "build/wasi-sdk"))},
-      {"AMPOULE_KIT", System.get_env("AMPOULE_KIT", Path.join(@root, "build/engine/kit"))}
+      {"AMPOULE_KIT", System.get_env("AMPOULE_KIT", Path.join(@root, "build/engines/otp#{System.otp_release()}/kit"))}
     ]
 
     step("pack", fn ->

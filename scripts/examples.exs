@@ -11,7 +11,7 @@
 # phoenix_ecto needs Postgres: $E2E_DATABASE_URL, a server URL without a database name
 # (default ecto://postgres:postgres@127.0.0.1:5432). rustler needs cargo with the
 # wasm32-wasip1-threads target. NIF builds use AMPOULE_WASI_SDK / AMPOULE_KIT (default:
-# build/wasi-sdk and build/engine/kit).
+# build/wasi-sdk and this OTP's kit in build/engines).
 
 defmodule Examples do
   @root Path.expand("..", __DIR__)
@@ -34,7 +34,7 @@ defmodule Examples do
     env = [
       {"AMPOULE", ampoule},
       {"AMPOULE_WASI_SDK", System.get_env("AMPOULE_WASI_SDK", Path.join(@root, "build/wasi-sdk"))},
-      {"AMPOULE_KIT", System.get_env("AMPOULE_KIT", Path.join(@root, "build/engine/kit"))},
+      {"AMPOULE_KIT", System.get_env("AMPOULE_KIT", Path.join(@root, "build/engines/otp#{System.otp_release()}/kit"))},
       {"MIX_ENV", "test"}
     ]
 

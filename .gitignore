@@ -1,4 +1,4 @@
-# Engine build: downloads, wasi-sdk, OTP and OpenSSL trees, build/engine (scripts/engine.exs)
+# Engine build: downloads, wasi-sdk, OTP and OpenSSL trees, build/engines (scripts/engine.exs)
 /build/
 # Release outputs
 /dist/

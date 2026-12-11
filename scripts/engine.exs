@@ -1,13 +1,12 @@
 #!/usr/bin/env elixir
 
-# Build the ampoule engine: ERTS compiled to wasm32-wasip1-threads (build/engine/beam.wasm) and
-# the kit `ampoule pack` relinks it from when an app has NIFs (build/engine/kit).
+# Build the ampoule engine of one OTP major, in build/engines/otp<major>: ERTS compiled to
+# wasm32-wasip1-threads (beam.wasm) and the kit `ampoule pack` relinks it from when an app has
+# NIFs (kit/). The runner is built with every engine in build/engines.
 #
 #   elixir scripts/engine.exs [STEP...] [--otp MAJOR] [--build DIR] [--jobs N] [--force]
 #
-# --otp picks the OTP major the engine carries (see @otps; default: the one releases ship). The
-# default one goes in build/engine, any other in build/engine-<major>: build the runner on it with
-# AMPOULE_BEAM=../build/engine-<major>/beam.wasm, and pack NIFs with AMPOULE_KIT=build/engine-<major>/kit.
+# --otp picks the OTP major (see @otps; releases ship them all): by default the one running this.
 #
 # Steps, run in this order (default: all of them):
 # (downloads are pinned and SHA-256 checked)
@@ -17,7 +16,7 @@
 #   openssl  build OpenSSL for wasm (libcrypto.a, headers)
 #   aos     build libaos.a from engine/ampoule-os
 #   erts     build ERTS from a fresh, patched OTP tree (engine/patches)
-#   kit      assemble build/engine/{beam.wasm,kit}
+#   kit      assemble build/engines/otp<major>
 #
 # A step is skipped when its inputs are unchanged since it last succeeded (--force reruns it).
 # ERTS is always built from a fresh tree: OTP's Makefiles do not track flags, and objects left
@@ -90,7 +89,9 @@ defmodule Engine do
 
     b = Path.expand(Keyword.get(opts, :build, Path.join(@root, "build")))
 
-    major = Keyword.get(opts, :otp, @default_otp)
+    # A step that needs no OTP (`sdk`) runs on any.
+    host = System.otp_release()
+    major = Keyword.get(opts, :otp, if(Map.has_key?(@otps, host), do: host, else: @default_otp))
     otp = Map.get(@otps, major) || fail("no engine for OTP #{major} (--otp: #{@otps |> Map.keys() |> Enum.sort() |> Enum.join(", ")})")
 
     ctx = %{
@@ -222,7 +223,7 @@ defmodule Engine do
   end
 
   defp step(:kit, ctx) do
-    out = Path.join(ctx.build, "engine#{ctx.suffix}")
+    out = Path.join(ctx.build, "engines/otp#{major(ctx.otp.vsn)}")
 
     once(
       ctx,

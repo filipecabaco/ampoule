@@ -5,7 +5,7 @@
 //! to a runtime stub together with the manifest:
 //!
 //! ```text
-//! [stub][rootfs image][engine?][manifest JSON][rootfs len][engine len][manifest len]["AMPOULE1"]
+//! [stub][rootfs image][engine][manifest JSON][rootfs len][engine len][manifest len]["AMPOULE1"]
 //! ```
 //!
 //! On arm64 macOS the payload (everything after the stub above) goes in a section of its own
@@ -14,9 +14,9 @@
 //! appended payload can never be signed with a Developer ID or notarized; a section can, and
 //! `codesign --force --sign` replaces the ad-hoc signature like any other.
 //!
-//! The engine section is present when the release has NIFs: beam.wasm relinked with them and
-//! precompiled for the binary's target (see `nif`), in the built-in engine's form: the native
-//! code's SHA-256, then the code zstd-compressed (`engine_target::precompile`).
+//! The engine section is the engine of the release's OTP (see `engines`), relinked with the
+//! release's NIFs when it has any (see `nif`) and precompiled for the binary's target: the crypto
+//! module that goes with it, the native code's SHA-256, then the code zstd-compressed.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -77,8 +77,8 @@ const DROPPED_CHUNKS: &[&[u8; 4]] = &[b"Dbgi", b"Docs", b"ExCk", b"ExDp", b"Abst
 
 pub struct Payload {
     pub rootfs: &'static [u8],
-    /// A precompiled engine with the app's NIFs, replacing the built-in one.
-    pub engine: Option<&'static [u8]>,
+    /// The engine section (`engines::Packed`).
+    pub engine: &'static [u8],
     pub manifest: Manifest,
 }
 
@@ -112,7 +112,7 @@ fn trailing(bytes: &'static [u8]) -> Result<Option<(usize, Payload)>> {
     let total = rootfs_len.checked_add(engine_len).and_then(|n| n.checked_add(manifest_len)).context("corrupt payload trailer")?;
     let start = t.checked_sub(total).context("corrupt payload trailer")?;
     let rootfs = &bytes[start..start + rootfs_len];
-    let engine = (engine_len > 0).then(|| &bytes[start + rootfs_len..start + rootfs_len + engine_len]);
+    let engine = &bytes[start + rootfs_len..start + rootfs_len + engine_len];
     let manifest: Manifest = serde_json::from_slice(&bytes[start + rootfs_len + engine_len..t]).context("corrupt payload manifest")?;
     if manifest.format != Manifest::FORMAT {
         bail!("payload format {} is not supported by this runtime (expects {})", manifest.format, Manifest::FORMAT);
@@ -202,9 +202,8 @@ pub fn write_tree(release: &Path, dest: &Path) -> Result<Stats> {
 
 /// Write `stub` + payload to `out`, executable: in a signed section for an arm64 Mach-O stub (see
 /// the module docs), appended otherwise.
-pub fn write_binary(stub: &[u8], rootfs: &[u8], engine: Option<&[u8]>, manifest: &Manifest, out: &Path) -> Result<()> {
+pub fn write_binary(stub: &[u8], rootfs: &[u8], engine: &[u8], manifest: &Manifest, out: &Path) -> Result<()> {
     let manifest = serde_json::to_vec(manifest)?;
-    let engine = engine.unwrap_or(&[]);
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -595,11 +594,11 @@ mod tests {
         let manifest = Manifest::new(&rel, crate::config::Config::default());
         let dir = crate::TestDir::new("split");
         let out = dir.0.join("app");
-        write_binary(b"STUB", b"ROOTFS", Some(b"ENGINE"), &manifest, &out).unwrap();
+        write_binary(b"STUB", b"ROOTFS", b"ENGINE", &manifest, &out).unwrap();
         let bytes: &'static [u8] = Box::leak(std::fs::read(&out).unwrap().into_boxed_slice());
         let (stub, payload) = split(bytes).unwrap();
         let p = payload.unwrap();
-        assert_eq!((stub, p.rootfs, p.engine, p.manifest.name.as_str()), (&b"STUB"[..], &b"ROOTFS"[..], Some(&b"ENGINE"[..]), "app"));
+        assert_eq!((stub, p.rootfs, p.engine, p.manifest.name.as_str()), (&b"STUB"[..], &b"ROOTFS"[..], &b"ENGINE"[..], "app"));
     }
 
     #[test]

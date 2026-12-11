@@ -12,6 +12,8 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
+use crate::engines::{Source, ENGINES};
+
 pub const WASM_TARGET: &str = "wasm32-wasip1-threads";
 
 pub struct Toolchain {
@@ -31,6 +33,12 @@ pub fn cache_dir() -> Option<PathBuf> {
 
 fn first_existing(candidates: Vec<Option<PathBuf>>) -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|p| p.is_dir())
+}
+
+/// The ERTS version a kit was built from, or None if there is no kit at `dir`.
+fn kit_erts(dir: &Path) -> Option<String> {
+    let kit: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("kit.json")).ok()?).ok()?;
+    Some(kit["erts_vsn"].as_str()?.to_string())
 }
 
 struct Found {
@@ -56,7 +64,9 @@ fn missing_help(what: &str, var: &str, searched: &[PathBuf], fetch: bool) -> Str
     if var == "AMPOULE_WASI_SDK" {
         m.push_str(&format!(" (wasi-sdk {} exactly: https://github.com/WebAssembly/wasi-sdk/releases)", crate::setup::WASI_SDK));
     } else {
-        m.push_str(" (a kit/ directory from an ampoule release, or build/engine/kit from scripts/engine.exs)");
+        m.push_str(
+            " (a release's ampoule-kit-otp<major>.tar.gz unpacked, or build/engines/otp<major>/kit from scripts/engine.exs), for the OTP the app is built with",
+        );
     }
     m
 }
@@ -64,12 +74,14 @@ fn missing_help(what: &str, var: &str, searched: &[PathBuf], fetch: bool) -> Str
 impl Toolchain {
     /// AMPOULE_WASI_SDK / AMPOULE_KIT, else next to this executable (`kit/`, `../wasi-sdk`),
     /// else the cache (`ampoule setup`). Whatever is still missing is downloaded into the cache,
-    /// unless `AMPOULE_NO_FETCH` is set.
-    pub fn locate() -> Result<Toolchain> {
-        let mut found = Self::find()?;
+    /// unless `AMPOULE_NO_FETCH` is set. The kit is `engine`'s: one of another ERTS version is
+    /// passed over. Without `engine` (`ampoule cc` on its own) any kit does.
+    pub fn locate(engine: Option<&'static Source>) -> Result<Toolchain> {
+        let mut found = Self::find(engine)?;
         if (found.sdk.is_none() || found.kit.is_none()) && crate::fetch::enabled() {
-            crate::setup::install(found.sdk.is_none(), found.kit.is_none(), false)?;
-            found = Self::find()?;
+            let kit = if found.kit.is_none() { engine.or(ENGINES.last()) } else { None };
+            crate::setup::install(found.sdk.is_none(), kit.as_slice(), false)?;
+            found = Self::find(engine)?;
         }
         let fetch = crate::fetch::enabled();
         let wasi_sdk = found.sdk.with_context(|| missing_help("wasi-sdk", "AMPOULE_WASI_SDK", &found.sdk_searched, fetch))?;
@@ -77,7 +89,7 @@ impl Toolchain {
         Ok(Toolchain { wasi_sdk: wasi_sdk.canonicalize()?, kit: kit.canonicalize()? })
     }
 
-    fn find() -> Result<Found> {
+    fn find(engine: Option<&'static Source>) -> Result<Found> {
         let exe_dir = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
         let cache = cache_dir();
         let sdk_candidates = vec![
@@ -86,13 +98,14 @@ impl Toolchain {
             Some(exe_dir.join("../wasi-sdk")),
             cache.as_ref().map(|c| c.join(crate::setup::sdk_name())),
         ];
-        let kit_candidates =
-            vec![std::env::var_os("AMPOULE_KIT").map(PathBuf::from), Some(exe_dir.join("kit")), cache.as_ref().map(|c| c.join(crate::setup::kit_name()))];
+        let cached_kit = cache.as_ref().zip(engine.or(ENGINES.last())).map(|(c, e)| c.join(crate::setup::kit_name(e.erts_vsn)));
+        let kit_candidates = vec![std::env::var_os("AMPOULE_KIT").map(PathBuf::from), Some(exe_dir.join("kit")), cached_kit];
+        let fits = |kit: &PathBuf| kit.is_dir() && engine.is_none_or(|e| kit_erts(kit).as_deref() == Some(e.erts_vsn));
         Ok(Found {
             sdk_searched: sdk_candidates.iter().flatten().cloned().collect(),
             kit_searched: kit_candidates.iter().flatten().cloned().collect(),
             sdk: first_existing(sdk_candidates),
-            kit: first_existing(kit_candidates),
+            kit: kit_candidates.into_iter().flatten().find(fits),
         })
     }
 
@@ -210,7 +223,7 @@ fn is_wasm_archive(p: &Path) -> bool {
 
 /// `ampoule cc ARGS` / `ampoule c++ ARGS`.
 pub fn cc_main(args: &[String], cxx: bool) -> Result<()> {
-    let tc = Toolchain::locate()?;
+    let tc = Toolchain::locate(None)?;
     let compile_only = args.iter().any(|a| matches!(a.as_str(), "-c" | "-E" | "-S" | "-M" | "-MM"));
     let mut kept = Vec::new();
     let mut out: Option<String> = None;

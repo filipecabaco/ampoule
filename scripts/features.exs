@@ -26,6 +26,7 @@ defmodule Features do
     {"single-file", "One file, no Erlang installed"},
     {"prune", "Release pruned and stripped"},
     {"config-check", "`ampoule.toml` validated"},
+    {"otp-detect", "Engine chosen for the release's OTP"},
     {"otp-check", "Another OTP major refused"},
     {"allow-native", "`--allow-native`"},
     {"cross-target", "Packing for another platform"},
@@ -95,7 +96,7 @@ defmodule Features do
     env = [
       {"AMPOULE", ampoule},
       {"AMPOULE_WASI_SDK", System.get_env("AMPOULE_WASI_SDK", Path.join(@root, "build/wasi-sdk"))},
-      {"AMPOULE_KIT", System.get_env("AMPOULE_KIT", Path.join(@root, "build/engine/kit"))},
+      {"AMPOULE_KIT", System.get_env("AMPOULE_KIT", Path.join(@root, "build/engines/otp#{System.otp_release()}/kit"))},
       {"FEATURE_RESULTS", results},
       {"MIX_ENV", "test"}
     ]
