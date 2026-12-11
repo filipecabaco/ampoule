@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-11
+
 ### Added
 
 - Releases built with Erlang/OTP 27, 28 and 29 pack. `ampoule` finds which one built a release, and
