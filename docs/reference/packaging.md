@@ -27,7 +27,8 @@ Each binary is written as `<out>/<release>-<target>`, for example
 
 Packing needs Elixir and Erlang/OTP 28 on the packing machine, since `ampoule release` runs `mix
 release`. The release must be built with the same OTP major as the runtime's ERTS (`ampoule
-version` shows it; currently OTP 28, ERTS 16), and `pack` refuses a mismatch. Apps with NIFs also
+version` shows it; currently OTP 28, ERTS 16), and `pack` refuses a mismatch; any patch release of
+that major will do. Apps with NIFs also
 need wasi-sdk and the NIF kit, which `ampoule setup` (or packing itself) downloads; see [NIFs](../guides/nifs.md).
 
 ## The lean runtime

@@ -228,15 +228,25 @@ defmodule Engine do
       ctx,
       :"kit#{ctx.suffix}",
       [stamp(ctx, :"erts#{ctx.suffix}")],
-      [Path.join(out, "beam.wasm"), Path.join(out, "erts_vsn"), Path.join(out, "kit/kit.json")],
+      Enum.map(~w(beam.wasm erts_vsn crypto.beam kit/kit.json), &Path.join(out, &1)),
       fn ->
         File.rm_rf!(out)
         File.mkdir_p!(out)
         File.cp!(beam(ctx), Path.join(out, "beam.wasm"))
         File.write!(Path.join(out, "erts_vsn"), erts_vsn(ctx) <> "\n")
+        compile_crypto(ctx, out)
         build_kit(ctx, Path.join(out, "kit"))
       end
     )
+  end
+
+  # crypto.beam, which must match the crypto NIFs linked into beam.wasm: they differ between patch
+  # releases, so the runner uses this one rather than the release's.
+  defp compile_crypto(ctx, out) do
+    check_host_otp!(ctx)
+    lib = Path.join(otp(ctx), "lib/crypto")
+    [_, vsn] = Regex.run(~r/CRYPTO_VSN = (\S+)/, File.read!(Path.join(lib, "vsn.mk")))
+    cmd!("erlc", ["+deterministic", ~s(-DCRYPTO_VSN="#{vsn}"), "-o", out, Path.join(lib, "src/crypto.erl")])
   end
 
   # ---------------------------------------------------------------------------------------------

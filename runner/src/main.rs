@@ -53,6 +53,8 @@ use mem::Mem;
 
 static ENGINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/beam.cwasm.zst"));
 pub const ERTS_VSN: &str = env!("AMPOULE_ERTS_VSN");
+/// The crypto module that goes with the engine's crypto NIFs (see `crypto_beams`).
+static CRYPTO_BEAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crypto.beam"));
 const TARGET: &str = env!("AMPOULE_TARGET");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP: &str = "/app";
@@ -1150,7 +1152,22 @@ fn write_overlay(tmp: &Path) -> Result<()> {
         "[{os_mon, [{start_disksup, false}, {start_memsup, false}, {start_cpu_sup, false}, {start_os_sup, false}]}].\n",
     )?;
     std::fs::write(dir.join("inetrc"), "{lookup, [file, dns]}.\n")?;
+    std::fs::write(dir.join("crypto.beam"), CRYPTO_BEAM)?;
     Ok(())
+}
+
+/// The guest paths of the release's crypto.beam. The engine's own is mounted over it: crypto's
+/// NIFs, which are the engine's, change between patch releases of OTP, and the release may be
+/// built with any of the engine's major.
+fn crypto_beams(app: &Backend) -> Vec<String> {
+    let apps: Vec<String> = match app {
+        Backend::Embedded(fs) => fs.list("/lib").into_iter().map(|(name, _)| name).collect(),
+        Backend::Host { path, .. } => {
+            std::fs::read_dir(path.join("lib")).map(|dir| dir.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect()).unwrap_or_default()
+        },
+        Backend::Proc => Vec::new(),
+    };
+    apps.iter().filter(|name| name.starts_with("crypto-")).map(|name| format!("{APP}/lib/{name}/ebin/crypto.beam")).collect()
 }
 
 /// Distribution for the command (see `dist`): its init arguments go into `vm` before `-extra`, the
@@ -1282,6 +1299,7 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     }
     let mut hosts = o.hosts.clone();
     let dist_env = distribution(o, m, &app_backend, &mut vm, &mut policy, &mut hosts)?;
+    let crypto = crypto_beams(&app_backend);
     let mut mounts = vec![
         Mount { guest: APP.into(), backend: app_backend },
         Mount { guest: "/tmp".into(), backend: Backend::Host { path: tmp.clone(), ro: false } },
@@ -1292,6 +1310,9 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
         Mount { guest: "/dev/null".into(), backend: Backend::Host { path: "/dev/null".into(), ro: false } },
         Mount { guest: "/proc".into(), backend: Backend::Proc },
     ];
+    for guest in crypto {
+        mounts.push(Mount { guest, backend: Backend::Host { path: tmp.join(".ampoule/crypto.beam"), ro: true } });
+    }
     if Path::new("/etc/resolv.conf").exists() {
         mounts.push(Mount { guest: "/etc/resolv.conf".into(), backend: Backend::Host { path: "/etc/resolv.conf".into(), ro: true } });
     }

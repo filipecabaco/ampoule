@@ -3,6 +3,8 @@
 //! SHA-256 (`engine_target::precompile`). Releases are not embedded here: `ampoule pack` appends
 //! them to a copy of the binary.
 //!
+//! The `crypto.beam` next to beam.wasm, which its crypto NIFs go with, is embedded too.
+//!
 //! Also records the ERTS version beam.wasm was built from (AMPOULE_ERTS_VSN, default the
 //! `erts_vsn` file next to beam.wasm), which releases must match, and the target name used for stubs.
 
@@ -26,6 +28,11 @@ fn main() {
         std::fs::read(&beam).unwrap_or_else(|e| panic!("{}: {e}\nbuild the engine first (`elixir scripts/engine.exs`) or set AMPOULE_BEAM", beam.display()));
     let packed = engine_target::precompile(&wasm, &target).unwrap_or_else(|e| panic!("precompiling beam.wasm: {e:?}"));
     std::fs::write(out.join("beam.cwasm.zst"), packed).expect("writing the engine");
+
+    let crypto = beam.with_file_name("crypto.beam");
+    println!("cargo:rerun-if-changed={}", crypto.display());
+    std::fs::copy(&crypto, out.join("crypto.beam"))
+        .unwrap_or_else(|e| panic!("{}: {e}\nbuild the engine again (`elixir scripts/engine.exs`)", crypto.display()));
 
     let erts_vsn = std::env::var("AMPOULE_ERTS_VSN").ok().unwrap_or_else(|| {
         let file = beam.with_file_name("erts_vsn");
