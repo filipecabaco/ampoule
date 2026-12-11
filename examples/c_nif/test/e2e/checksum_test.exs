@@ -3,6 +3,8 @@ defmodule Checksum.E2ETest do
   # against Erlang's own CRC-32 and a known FNV-1a vector.
   use ExUnit.Case, async: false
 
+  @moduletag feature: "nif-c"
+
   setup_all do
     %{bin: PackedApp.pack!()}
   end

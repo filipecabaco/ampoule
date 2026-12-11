@@ -1,0 +1,11 @@
+--- a/erts/lib_src/Makefile.in
++++ b/erts/lib_src/Makefile.in
+@@ -313,7 +313,7 @@
+ 
+ include $(YCF_SOURCE_DIR)/main_target.mk
+ 
+-$(OBJ_DIR)/MADE: $(YCF_EXECUTABLE) $(ETHREAD_LIB) $(ERTS_INTERNAL_LIBS)
++$(OBJ_DIR)/MADE: $(ETHREAD_LIB) $(ERTS_INTERNAL_LIBS)
+ 	$(gen_verbose)
+ 	$(V_at)echo $? > $(OBJ_DIR)/MADE
+ 

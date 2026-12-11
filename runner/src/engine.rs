@@ -1,6 +1,6 @@
-//! The wasmtime configuration. Shared with build.rs, which precompiles beam.wasm: precompiled
-//! code only loads into an engine configured identically. Nothing here needs Cranelift, so a
-//! runtime built without it (`--no-default-features`) loads the same precompiled code;
+//! The wasmtime configuration, for packing, which precompiles the engine, and for running it:
+//! precompiled code only loads into an engine configured identically. Nothing here needs
+//! Cranelift, so a runtime built without it (`--no-default-features`) loads the same precompiled code;
 //! `engine_target` holds what only compiling needs. Exceptions carry setjmp/longjmp for
 //! NIFs that use them (compiled with -mllvm -wasm-enable-sjlj).
 

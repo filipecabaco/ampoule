@@ -381,7 +381,7 @@ static inline int aos_ioctl(int fd, int request, ...) {
     void *arg = va_arg(ap, void *);
     va_end(ap);
     if (request == TIOCGWINSZ)
-        return __aos_ret(__aos_winsize(fd, arg));
+        return __aos_ret(__aos_winsize(fd, (struct winsize *)arg));
     return ioctl(fd, request, arg);
 }
 static inline pid_t aos_getpid(void) { return (pid_t)__aos_getpid(); }

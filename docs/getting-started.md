@@ -1,7 +1,7 @@
 # Getting started
 
 This guide installs ampoule, packs a Mix project into one binary, and runs it. You need Elixir and
-Erlang/OTP 28 on the machine that packs. The machine that runs the binary needs nothing.
+Erlang/OTP 27, 28 or 29 on the machine that packs. The machine that runs the binary needs nothing.
 
 ## Install
 
@@ -14,15 +14,13 @@ ampoule version
 ```
 
 The [install script](../site/install.sh) finds the machine's OS and CPU, downloads that release's
-archive, and adds the lean runtime of every other platform, so `ampoule release --target T` packs
-for any of them, offline once installed. It checks every file against the release's `SHA256SUMS`,
-needs no sudo and edits no shell profile. Its settings are environment variables:
+archive. It checks it against the release's `SHA256SUMS`, needs no sudo and edits no shell profile. Its settings are environment variables:
 
 | Variable | Default | |
 |---|---|---|
 | `AMPOULE_VERSION` | the latest | a release to install, e.g. `0.1.12` |
 | `AMPOULE_HOME` | `~/ampoule` | where to install |
-| `AMPOULE_ALL_RUNTIMES` | `1` | `0` installs only this machine's runtime |
+| `AMPOULE_ALL_RUNTIMES` | `0` | `1` adds the other platforms' runtimes, to pack for them offline |
 
 ```sh
 curl -fsSL https://filipecabaco.github.io/ampoule/install.sh | AMPOULE_VERSION=0.1.12 sh
@@ -44,20 +42,15 @@ export PATH="$HOME/ampoule:$PATH"
 ampoule version
 ```
 
-The archive holds `ampoule`, the lean runtime `ampoule-<target>` that packed apps start from, the
-NIF kit (`kit/`), LICENSE, NOTICE, README.md and this documentation (`docs/`). The macOS
-archives also hold the iOS runtime (`ios/`). Keep them together: `ampoule` looks for the
-runtime, `kit/` and `ios/` next to itself.
+The archive holds `ampoule`, the lean runtime `ampoule-<target>` that packed apps start from,
+LICENSE, NOTICE, README.md and this documentation (`docs/`). Keep them together: `ampoule` looks for
+the runtime next to itself.
 `ampoule-<version>-<target>.tar.gz` is the same archive for one version, unpacking to
 `ampoule-<version>-<target>/`.
 
 The bare `ampoule-<target>` on the releases page is the lean runtime on its own. Packing for a
-platform uses it from next to `ampoule`, where the install script puts them all, and otherwise
-downloads it from the same release. On its own it packs apps without NIFs:
-
-```sh
-curl -fLo ampoule https://github.com/filipecabaco/ampoule/releases/latest/download/ampoule-aarch64-darwin && chmod +x ampoule
-```
+platform uses it from next to `ampoule` when it is there, and otherwise downloads it from the
+same release. It cannot pack on its own.
 
 Apps with NIFs also need wasi-sdk 34 and the NIF kit. Packing downloads them into
 `~/.cache/ampoule` the first time, for every project on the machine, so an app in another directory

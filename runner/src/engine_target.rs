@@ -1,5 +1,5 @@
-//! The configuration for compiling the engine for a target (Cranelift settings). build.rs always
-//! uses it; the runtime only with the `compiler` feature, to precompile engines relinked with NIFs.
+//! The configuration for compiling an engine for a target (Cranelift settings): what `ampoule`
+//! does when it packs, with the `compiler` feature.
 
 /// The configuration for precompiling the engine for `triple` (a Rust target triple), on whatever
 /// machine builds it. Naming a target gives Cranelift only that architecture's baseline, so the
@@ -31,7 +31,7 @@ pub fn precompile(wasm: &[u8], triple: &str) -> wasmtime::Result<Vec<u8>> {
     let native = wasmtime::Engine::new(&for_target(triple)?)?.precompile_module(wasm)?;
     let mut packed = sha2::Sha256::digest(&native).to_vec();
     // Level 19: about 11% smaller than 9 for the same decompression time at startup; only the
-    // build or the pack pays (a few seconds).
+    // first pack pays (a few seconds), and the next ones find it in the cache.
     packed.extend(zstd::bulk::compress(&native, 19)?);
     Ok(packed)
 }

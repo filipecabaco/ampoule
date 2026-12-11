@@ -3,6 +3,8 @@ defmodule TextKit.E2ETest do
   # the engine, and checks what it prints.
   use ExUnit.Case, async: true
 
+  @moduletag feature: "nif-rust"
+
   setup_all do
     %{bin: PackedApp.pack!()}
   end
@@ -50,6 +52,7 @@ defmodule TextKit.E2ETest do
     assert eval!(bin, "IO.inspect(TextKit.cargo_features())") == ~s|["packed"]|
   end
 
+  @tag feature: "commands"
   test "custom commands from ampoule.toml", %{bin: bin} do
     {out, 0} = PackedApp.run(bin, ["demo"])
     assert out =~ "hello-from-rust-inside-wasm"

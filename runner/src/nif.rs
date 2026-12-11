@@ -727,13 +727,12 @@ fn triple(target: &str) -> Result<&'static str> {
 /// beam.wasm compiled to native code for `target`, compressed as the runtime expects.
 #[cfg(feature = "compiler")]
 pub fn precompile(wasm: &[u8], target: &str) -> Result<Vec<u8>> {
-    // As build.rs makes the built-in engine.
     crate::engine_target::precompile(wasm, triple(target)?).map_err(|e| anyhow::anyhow!("precompiling the engine for {target}: {e:?}"))
 }
 
 #[cfg(not(feature = "compiler"))]
 pub fn precompile(_wasm: &[u8], target: &str) -> Result<Vec<u8>> {
-    bail!("this ampoule cannot precompile an engine with NIFs for {target}: it was built without the `compiler` feature; pack with a release's `ampoule`")
+    bail!("this ampoule cannot precompile an engine for {target}: it was built without the `compiler` feature; pack with a release's `ampoule`")
 }
 
 #[cfg(test)]

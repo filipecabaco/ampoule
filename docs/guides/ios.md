@@ -16,6 +16,7 @@ The app calls `erl_start(argc, argv)` with the release's boot script, as its sta
 [ex_tauri](https://github.com/filipecabaco/ex_tauri)'s `mix ex_tauri.ios device` does all of it
 for a Tauri app.
 
-The runtime comes with the macOS release archives (`ios/`, next to `ampoule`), or from
-`AMPOULE_IOS_RUNTIME`; `mise run ios` builds it from source. Only OTP's own native code runs there:
+There is a runtime for each OTP major, 27, 28 and 29. Packing downloads the app's from `ampoule`'s
+own release into `~/.cache/ampoule` the first time, checked against its `SHA256SUMS`.
+`AMPOULE_IOS_RUNTIME` points at another: `scripts/ios.exs` builds one into `build/ios/otp<major>`. Only OTP's own native code runs there:
 a release with other NIFs is refused unless `--allow-native`, which leaves them out.

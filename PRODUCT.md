@@ -33,19 +33,19 @@ C++, Rust) are rebuilt for wasm at pack time, and one machine packs for every pl
 ## Operating Context
 
 The developer works in a terminal inside their Mix project, then copies the binary to a server, puts
-it alone in a `FROM scratch` container, or hands it to someone else. Packing needs Elixir and OTP 28;
+it alone in a `FROM scratch` container, or hands it to someone else. Packing needs Elixir and OTP 27, 28 or 29;
 running needs nothing.
 
 ## Capabilities and Constraints
 
 - Targets: aarch64-darwin, x86_64-darwin, aarch64-linux, x86_64-linux.
-- OTP major fixed by the engine (OTP 28, ERTS 16).
+- OTP 27, 28 and 29: the engine is the release's OTP major.
 - Host programs (ports, `System.cmd`, `:os.cmd`) only when listed in `[process] allow`; programs
   shipped in `priv/` are not packed. Unix domain sockets, `File.chmod`, the host pid, a memory alarm
   and restart-on-failure since v0.1.4.
 - Distribution with or without epmd (one node per address without the host's epmd); NIF threads must return rather than call `enif_thread_exit`.
 - iPhone and iPad since v0.1.9: `--target ios` stages the release with ERTS as a static library (`liberlang.xcframework`) for the app to link in and boot with `erl_start`; verified on an iPad (OTP 28 boots in about 260 ms; crypto, DNS and TLS work).
-- Released: v0.1.9 on GitHub Releases, one binary and one archive (with the NIF kit, and on macOS the iOS runtime) per target.
+- Released: v0.1.9 on GitHub Releases, one binary and one archive per target; the NIF kits and iOS runtimes download when packing needs them.
 
 ## Brand Commitments
 

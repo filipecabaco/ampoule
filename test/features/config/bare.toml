@@ -1,0 +1,3 @@
+# Every default, except that programs in priv/ may not run.
+[process]
+priv = false

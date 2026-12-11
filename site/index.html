@@ -95,7 +95,7 @@
             <span class="qty">×1</span>
           </p>
         </section>
-        <p class="cover-foot">For Erlang/OTP 28 · macOS and Linux · arm64 and x86_64 · Apache-2.0</p>
+        <p class="cover-foot">For Erlang/OTP 27 to 29 · macOS and Linux · arm64 and x86_64 · Apache-2.0</p>
       </div>
 
       <ol class="steps" id="steps" aria-label="Assembly">
@@ -121,7 +121,7 @@
                   <span data-copy-label>Copy</span>
                 </button>
             </div>
-            <p class="needs">It installs ampoule into <code>~/ampoule</code> with the runtime for every platform, checks each file against the release’s checksums, and prints the line to add to your <code>PATH</code>. It needs no sudo and edits no shell profile. <a href="install.sh">Read the script</a> first, pin a version with <code>AMPOULE_VERSION=0.1.12</code>, or <a href="https://github.com/filipecabaco/ampoule/blob/main/docs/getting-started.md">install by hand</a>.</p>
+            <p class="needs">It installs ampoule into <code>~/ampoule</code>, checks the download against the release’s checksums, and prints the line to add to your <code>PATH</code>. It needs no sudo and edits no shell profile. <a href="install.sh">Read the script</a> first, pin a version with <code>AMPOULE_VERSION=0.1.12</code>, or <a href="https://github.com/filipecabaco/ampoule/blob/main/docs/getting-started.md">install by hand</a>.</p>
           </div>
         </li>
 
@@ -218,7 +218,7 @@ _build/prod/ampoule/my_app-aarch64-darwin (11.8 MiB)
             <li>Programs shipped inside the release, in <code>priv/</code>, with no allow list: they are extracted on first use and run on the host.</li>
             <li>Unix domain sockets (<code>{:local, path}</code>) at the app’s own paths, host services included when you mount them in.</li>
             <li>Erlang distribution with <code>--node my_app@10.0.0.5</code>: packed nodes cluster with each other and with native ones, on one known port or through the host’s epmd. <code>remote</code> and <code>rpc</code> reach a running node.</li>
-            <li>Elixir and Erlang/OTP 28 on the machine that packs. Nothing on the machine that runs.</li>
+            <li>Elixir and Erlang/OTP 27, 28 or 29 on the machine that packs. Nothing on the machine that runs.</li>
           </ul>
         </div>
         <div class="rule-col">
@@ -226,7 +226,7 @@ _build/prod/ampoule/my_app-aarch64-darwin (11.8 MiB)
           <ul>
             <li>A program in <code>priv/</code> built for another OS or CPU than the target: it cannot start there, and packing warns about it.</li>
             <li>Starting epmd: without one on the host, every node of a cluster listens on the same distribution port, one node per address.</li>
-            <li>An OTP major other than 28: the engine runs ERTS 16.</li>
+            <li>An OTP major other than 27, 28 or 29.</li>
             <li>A NIF thread that calls <code>enif_thread_exit</code>: it ends without cleanup and joining it never returns. Return from the thread function instead.</li>
           </ul>
         </div>
@@ -340,7 +340,7 @@ host = "$PWD"</code></pre>
           <article class="fit">
             <div class="fit-text">
               <h4>Into an iPhone or iPad app</h4>
-              <p><code>--target ios</code> writes the release and ERTS as an xcframework for the app to link, with the runtime from the macOS archive. iOS runs no second process, so there is no file to pack for it.</p>
+              <p><code>--target ios</code> writes the release and ERTS as an xcframework for the app to link, with a runtime ampoule downloads the first time. iOS runs no second process, so there is no file to pack for it.</p>
             </div>
             <div class="fit-code">
               <pre class="cmd"><code><span class="p">$</span> ampoule release --target ios</code></pre>
@@ -500,7 +500,7 @@ allow = ["uname", "/bin/sh"]</code></pre>
           <tr><th scope="row">Supabase Realtime, its own end-to-end suite</th><td>53 / 53</td></tr>
           <tr><th scope="row">The seven examples' end-to-end suites</th><td>48 / 48</td></tr>
           <tr><th scope="row">Targets</th><td class="text">aarch64-darwin, x86_64-darwin, aarch64-linux, x86_64-linux</td></tr>
-          <tr><th scope="row">Engine</th><td class="text">ERTS 16.4.0.8 from Erlang/OTP 28.5.0.9, <code>wasm32-wasip1-threads</code></td></tr>
+          <tr><th scope="row">Engine</th><td class="text">ERTS from Erlang/OTP 27.3.4.21, 28.5.0.9 or 29.2, <code>wasm32-wasip1-threads</code></td></tr>
           <tr><th scope="row">Version</th><td class="text"><a href="https://github.com/filipecabaco/ampoule/releases/latest">v0.1.15</a></td></tr>
           <tr><th scope="row">License</th><td class="text"><a href="https://github.com/filipecabaco/ampoule/blob/main/LICENSE">Apache-2.0</a></td></tr>
         </tbody>

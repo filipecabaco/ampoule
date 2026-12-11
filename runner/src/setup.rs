@@ -6,8 +6,9 @@
 //! warming a cache ahead of time.
 //!
 //! The wasi-sdk is the pinned release from GitHub, SHA-256 checked, kept in `wasi-sdk-<version>/`.
-//! The kit comes out of this ampoule's own release archive (`v<version>`, checked against its
-//! `SHA256SUMS`), kept in `kit-<erts>/`. Fetching and unpacking shell out to `curl` and `tar`, as
+//! The kits, one for each OTP major's engine, come from this ampoule's own release (`v<version>`,
+//! checked against its `SHA256SUMS`), kept in `kit-<version>-<erts>/`; packing fetches only the
+//! app's. Fetching and unpacking shell out to `curl` and `tar`, as
 //! `fetch.rs` does, so the runner needs no HTTP stack.
 //!
 //! The wasi-sdk version and checksums are pinned in scripts/engine.exs too; a test keeps the two
@@ -19,6 +20,8 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
+use crate::engines::{Source, ENGINES};
+
 pub const WASI_SDK: &str = "34.0";
 
 /// Directory names under the cache; versioned so a new pin installs beside the old one.
@@ -26,8 +29,8 @@ pub fn sdk_name() -> String {
     format!("wasi-sdk-{WASI_SDK}")
 }
 
-pub fn kit_name() -> String {
-    format!("kit-{}", crate::ERTS_VSN)
+pub fn kit_name(erts_vsn: &str) -> String {
+    format!("kit-{}-{erts_vsn}", crate::VERSION)
 }
 
 /// The wasi-sdk release's name for a host, and the SHA-256 of its tarball.
@@ -46,7 +49,7 @@ pub fn setup_main(args: &[String]) -> Result<()> {
     if let Some(bad) = args.iter().find(|a| *a != "--force") {
         bail!("unknown option {bad} (usage: ampoule setup [--force])");
     }
-    install(true, true, force)?;
+    install(true, &ENGINES.iter().collect::<Vec<_>>(), force)?;
     for (var, what) in [("AMPOULE_WASI_SDK", "wasi-sdk"), ("AMPOULE_KIT", "kit")] {
         if let Some(p) = std::env::var_os(var) {
             eprintln!("note: {var} is set ({}) and is used instead of the cached {what}", PathBuf::from(p).display());
@@ -55,15 +58,16 @@ pub fn setup_main(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Install the wasi-sdk and/or the kit into the cache; an existing install is kept unless `force`.
-pub fn install(sdk: bool, kit: bool, force: bool) -> Result<()> {
+/// Install the wasi-sdk and/or engines' kits into the cache; an existing install is kept unless
+/// `force`.
+pub fn install(sdk: bool, kits: &[&'static Source], force: bool) -> Result<()> {
     let cache = crate::toolchain::cache_dir().context("there is no HOME to keep the cache in; set AMPOULE_WASI_SDK and AMPOULE_KIT instead")?;
     std::fs::create_dir_all(&cache).with_context(|| format!("creating {}", cache.display()))?;
     if sdk {
         install_sdk(&cache, force)?;
     }
-    if kit {
-        install_kit(&cache, force)?;
+    for engine in kits {
+        install_kit(&cache, engine, force)?;
     }
     Ok(())
 }
@@ -81,34 +85,46 @@ fn install_sdk(cache: &Path, force: bool) -> Result<()> {
     unpack_download(cache, &url, want, &dest, "wasi-sdk")
 }
 
-fn install_kit(cache: &Path, force: bool) -> Result<()> {
-    let dest = cache.join(kit_name());
+fn install_kit(cache: &Path, engine: &Source, force: bool) -> Result<()> {
+    let otp = engine.otp;
+    let dest = cache.join(kit_name(engine.erts_vsn));
     if dest.join("include").is_dir() && !force {
-        eprintln!("the engine kit is already installed at {} (--force reinstalls)", dest.display());
+        eprintln!("the OTP {otp} engine kit is already installed at {} (--force reinstalls)", dest.display());
         return Ok(());
     }
-    if !crate::fetch::enabled() {
-        bail!("the engine kit is not installed and AMPOULE_NO_FETCH is set; set AMPOULE_KIT to a kit/ directory");
+    let instead = format!("set AMPOULE_KIT to the kit (scripts/engine.exs builds it into build/engines/otp{otp}/kit)");
+    install_asset(cache, &crate::fetch::release_base(crate::VERSION), &format!("ampoule-kit-otp{otp}.tar.gz"), &dest, "kit", &instead)
+}
+
+/// The iOS runtime of an OTP major, in the cache: downloaded the first time.
+pub fn ios_runtime(otp: &str) -> Result<PathBuf> {
+    let cache = crate::toolchain::cache_dir().context("there is no HOME to keep the iOS runtime in; set AMPOULE_IOS_RUNTIME instead")?;
+    let dest = cache.join(format!("ios-{}-otp{otp}", crate::VERSION));
+    if !crate::ios::is_runtime(&dest) {
+        std::fs::create_dir_all(&cache).with_context(|| format!("creating {}", cache.display()))?;
+        let instead = format!("set AMPOULE_IOS_RUNTIME to the runtime (scripts/ios.exs builds it into build/ios/otp{otp})");
+        install_asset(&cache, &crate::fetch::release_base(crate::VERSION), &format!("ampoule-ios-otp{otp}.tar.gz"), &dest, "ios", &instead)?;
     }
-    let version = crate::VERSION;
-    let name = format!("ampoule-{version}-{}.tar.gz", crate::TARGET);
-    let base = crate::fetch::release_base(version);
-    eprintln!("==> downloading the engine kit from ampoule {version} ({base}/{name})");
-    let sums = crate::fetch::curl(&format!("{base}/SHA256SUMS"))?;
-    let want = crate::fetch::expected(&String::from_utf8_lossy(&sums), &name)
-        .with_context(|| format!("{name} is not in the SHA256SUMS of ampoule {version}; a development build has no release to take the kit from, so set AMPOULE_KIT (scripts/engine.exs builds it into build/engine/kit)"))?;
-    // The archive unpacks to `ampoule-<version>-<target>/kit`: the kit is that one subdirectory.
-    unpack_download_with(cache, &format!("{base}/{name}"), &want, &dest, "kit", 1, Some("kit"))
+    Ok(dest)
 }
 
+/// Install `name`, a tarball of the release at `base`, into `dest`. `instead` says what to do
+/// when it cannot be downloaded.
+fn install_asset(cache: &Path, base: &str, name: &str, dest: &Path, tag: &str, instead: &str) -> Result<()> {
+    if !crate::fetch::enabled() {
+        bail!("{name} is not installed and AMPOULE_NO_FETCH is set; {instead}");
+    }
+    eprintln!("==> downloading {base}/{name}");
+    let sums = crate::fetch::curl(&format!("{base}/SHA256SUMS"))
+        .with_context(|| format!("could not download {name} (a development build has no release to take it from); {instead}"))?;
+    let want = crate::fetch::expected(&String::from_utf8_lossy(&sums), name).with_context(|| format!("{name} is not in {base}/SHA256SUMS; {instead}"))?;
+    unpack_download(cache, &format!("{base}/{name}"), &want, dest, tag)
+}
+
+/// Download `url` (checked against `sha256`), unpack it under a private staging name without its
+/// one top-level directory, and swap it into `dest`. The old `dest` is moved aside first and
+/// deleted only once the new one is in place.
 fn unpack_download(cache: &Path, url: &str, sha256: &str, dest: &Path, tag: &str) -> Result<()> {
-    unpack_download_with(cache, url, sha256, dest, tag, 1, None)
-}
-
-/// Download `url` (checked against `sha256`), unpack it under a private staging name with
-/// `strip` leading components, and swap `sub` of it (or all of it) into `dest`. The old `dest`
-/// is moved aside first and deleted only once the new one is in place.
-fn unpack_download_with(cache: &Path, url: &str, sha256: &str, dest: &Path, tag: &str, strip: u32, sub: Option<&str>) -> Result<()> {
     let pid = std::process::id();
     let tarball = cache.join(format!(".{tag}.tar.gz.partial-{pid}"));
     let staging = cache.join(format!(".{tag}.partial-{pid}"));
@@ -126,24 +142,16 @@ fn unpack_download_with(cache: &Path, url: &str, sha256: &str, dest: &Path, tag:
             bail!("{url}: SHA-256 {got}, expected {sha256}");
         }
         std::fs::create_dir_all(&staging)?;
-        let status =
-            Command::new("tar").arg("-xzf").arg(&tarball).arg(format!("--strip-components={strip}")).arg("-C").arg(&staging).status().context("running tar")?;
+        let status = Command::new("tar").arg("-xzf").arg(&tarball).arg("--strip-components=1").arg("-C").arg(&staging).status().context("running tar")?;
         if !status.success() {
             bail!("unpacking {url} failed");
-        }
-        let src = match sub {
-            Some(s) => staging.join(s),
-            None => staging.clone(),
-        };
-        if !src.is_dir() {
-            bail!("{url} has no {} inside", sub.unwrap_or("content"));
         }
         let old = cache.join(format!(".{tag}.old-{pid}"));
         let had_old = dest.exists();
         if had_old {
             std::fs::rename(dest, &old).with_context(|| format!("moving {} aside", dest.display()))?;
         }
-        if let Err(e) = std::fs::rename(&src, dest) {
+        if let Err(e) = std::fs::rename(&staging, dest) {
             if had_old {
                 let _ = std::fs::rename(&old, dest);
             }
@@ -188,6 +196,39 @@ mod tests {
         }
     }
 
+    /// scripts/ios.exs builds its runtimes from the engines' OTP versions and OpenSSL.
+    #[test]
+    fn ios_pins_match_engine_script() {
+        let ios = include_str!("../../scripts/ios.exs");
+        let pins = |l: &&str| ["vsn: \"", "sha256: \"", "@openssl \"", "@openssl_sha256 \""].iter().any(|p| l.starts_with(p));
+        let engine: Vec<_> = include_str!("../../scripts/engine.exs").lines().map(str::trim).filter(pins).collect();
+        assert!(engine.len() >= 4, "{engine:?}");
+        for pin in engine {
+            assert!(ios.contains(pin.trim_end_matches(',')), "{pin} differs from scripts/engine.exs");
+        }
+    }
+
+    #[test]
+    fn a_release_asset_is_checked_and_unpacked_without_its_top_directory() {
+        let dir = crate::TestDir::new("setup-asset");
+        std::fs::create_dir_all(dir.0.join("release/ios")).unwrap();
+        std::fs::write(dir.0.join("release/ios/runtime.json"), b"{}").unwrap();
+        let release = dir.0.join("release");
+        let tarball = release.join("a.tar.gz");
+        assert!(Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&release).arg("ios").status().unwrap().success());
+        let base = format!("file://{}", release.display());
+        let dest = dir.0.join("dest");
+
+        std::fs::write(release.join("SHA256SUMS"), format!("{}  a.tar.gz\n", "0".repeat(64))).unwrap();
+        assert!(install_asset(&dir.0, &base, "a.tar.gz", &dest, "a", "build it").is_err() && !dest.exists());
+
+        std::fs::write(release.join("SHA256SUMS"), format!("{}  a.tar.gz\n", sha256_file(&tarball).unwrap())).unwrap();
+        install_asset(&dir.0, &base, "a.tar.gz", &dest, "a", "build it").unwrap();
+        assert!(dest.join("runtime.json").is_file());
+        let missing = install_asset(&dir.0, &base, "b.tar.gz", &dest, "b", "build it").unwrap_err().to_string();
+        assert!(missing.contains("build it"), "{missing}");
+    }
+
     #[test]
     fn unsupported_hosts_say_what_to_do() {
         assert!(host_pin("riscv64", "linux").unwrap_err().to_string().contains("AMPOULE_WASI_SDK"));
@@ -196,6 +237,6 @@ mod tests {
     #[test]
     fn cache_names_are_versioned() {
         assert_eq!(sdk_name(), format!("wasi-sdk-{WASI_SDK}"));
-        assert!(kit_name().starts_with("kit-"));
+        assert!(kit_name("16.4").starts_with("kit-") && kit_name("16.4").ends_with("-16.4"));
     }
 }

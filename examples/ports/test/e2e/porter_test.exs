@@ -2,6 +2,8 @@ defmodule Porter.E2ETest do
   # Packs the app once and runs the binary: its `host` command, and `eval`s that start the app.
   use ExUnit.Case, async: false
 
+  @moduletag feature: "host-programs"
+
   setup_all do
     %{bin: PackedApp.pack!()}
   end
@@ -52,6 +54,7 @@ defmodule Porter.E2ETest do
     assert out =~ "STILL HERE"
   end
 
+  @tag feature: "priv-programs"
   test "a program shipped in the app's priv/ runs without being allowed", %{bin: bin} do
     code = """
     IO.puts("path: " <> Porter.Greeter.path())

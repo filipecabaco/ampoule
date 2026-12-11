@@ -5,6 +5,29 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Releases built with Erlang/OTP 27, 28 and 29 pack. `ampoule` finds which one built a release, and
+  the packed app carries that engine only. `--target ios` takes all three too.
+
+### Changed
+
+- The lean runtimes no longer carry an engine: packing compiles it, once for each OTP major and
+  target. The bare `ampoule-<target>` download no longer packs on its own.
+- The iOS runtime is no longer in the macOS archives: `--target ios` downloads the one for the app's
+  OTP major (`ampoule-ios-otp<major>.tar.gz`) the first time, and runs on Linux too.
+- The install script adds only this machine's runtime; packing downloads another platform's the first
+  time. `AMPOULE_ALL_RUNTIMES=1` adds them all up front, as before.
+- Apps with NIFs carry one engine instead of two.
+- The NIF kit is no longer in the release archives: packing an app with NIFs downloads the one for
+  its OTP major (`ampoule-kit-otp<major>.tar.gz`), or `ampoule setup` all of them.
+
+### Fixed
+
+- Releases built with an older patch release of OTP 28 than the engine's: their `crypto` did not
+  load.
+- C++ NIFs build again.
+
 ## [0.1.17] - 2026-12-04
 
 ### Added

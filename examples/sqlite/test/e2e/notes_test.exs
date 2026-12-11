@@ -3,6 +3,8 @@ defmodule Notes.E2ETest do
   # against one database file in a host directory mounted at /data.
   use ExUnit.Case, async: false
 
+  @moduletag feature: "sqlite"
+
   setup_all do
     %{bin: PackedApp.pack!()}
   end

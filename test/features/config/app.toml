@@ -1,0 +1,18 @@
+# The app as a server with its own commands.
+serve = ["step", { run = "skipped", when = "RUN_SKIPPED=yes" }, "args"]
+vm_args = "+S 2:2"
+
+[commands]
+step = "IO.puts(\"step ran\")"
+skipped = "IO.puts(\"skipped step ran\")"
+args = "IO.inspect(System.argv(), label: \"argv\")"
+
+[env]
+FROM_ENV = "packed"
+OVERRIDDEN = "packed"
+
+[start.env]
+ONLY_START = "packed"
+
+[network]
+listen = [4000]

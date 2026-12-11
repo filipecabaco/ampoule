@@ -3,6 +3,8 @@ defmodule Greeter.E2ETest do
   # any client would.
   use ExUnit.Case, async: false
 
+  @moduletag feature: "web-app"
+
   setup_all do
     bin = PackedApp.pack!()
     app = PackedApp.start!(bin, ["start"])
@@ -22,7 +24,8 @@ defmodule Greeter.E2ETest do
   end
 
   test "answers JSON, reporting Linux whatever the host is", %{app: app} do
-    assert %{"os" => "unix/linux", "otp_release" => "28"} = Req.get!(PackedApp.url(app, "/api/system")).body
+    otp = System.otp_release()
+    assert %{"os" => "unix/linux", "otp_release" => ^otp} = Req.get!(PackedApp.url(app, "/api/system")).body
   end
 
   test "parses JSON bodies", %{app: app} do
@@ -55,17 +58,20 @@ defmodule Greeter.E2ETest do
     assert Req.get!(PackedApp.url(app, "/nope")).status == 404
   end
 
+  @tag feature: "network-policy"
   test "refuses ports outside [network] listen", %{bin: bin} do
     {out, status} = PackedApp.run(bin, ["eval", ":gen_tcp.listen(5555, []) |> IO.inspect()"])
     assert status == 0
     assert out =~ "{:error, :eacces}"
   end
 
+  @tag feature: "host-programs"
   test "runs an allowed host program, which sees the host's OS", %{app: app} do
     {host, 0} = System.cmd("uname", ["-s"])
     assert Req.get!(PackedApp.url(app, "/api/host")).body == %{"kernel" => String.trim(host)}
   end
 
+  @tag feature: "host-programs"
   test "System.cmd/3 and :os.cmd/1 return output and exit status", %{bin: bin} do
     code = """
     IO.inspect(System.cmd("sh", ["-c", "echo out; echo err >&2; exit 3"], stderr_to_stdout: true))
@@ -77,6 +83,7 @@ defmodule Greeter.E2ETest do
     assert out =~ ~s(~c"42\\n")
   end
 
+  @tag feature: "host-programs"
   test "System.pid/0 is the host pid of the running binary", %{bin: bin} do
     code = """
     {out, 0} = System.cmd("sh", ["-c", "ps -o command= -p \#{System.pid()}"])
@@ -87,6 +94,7 @@ defmodule Greeter.E2ETest do
     assert out =~ ~r"ps: \S*#{Regex.escape(Path.basename(bin))} eval"
   end
 
+  @tag feature: "host-programs"
   test "a port writes to the program's stdin and reads its stdout", %{bin: bin} do
     code = """
     port = Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, args: ["-c", "read l; echo got $l"]])
@@ -100,6 +108,7 @@ defmodule Greeter.E2ETest do
     assert out =~ "status: 0"
   end
 
+  @tag feature: "host-programs"
   test "a program runs in the host directory behind the guest's", %{bin: bin} do
     code = """
     File.write!("/tmp/note.txt", "from the guest")
@@ -110,6 +119,7 @@ defmodule Greeter.E2ETest do
     assert out =~ ~s({"from the guest", 0})
   end
 
+  @tag feature: "host-programs"
   test "refuses programs outside [process] allow", %{bin: bin} do
     code = """
     IO.inspect(System.find_executable("sh"))
@@ -121,6 +131,7 @@ defmodule Greeter.E2ETest do
     assert out =~ "eacces"
   end
 
+  @tag feature: "filesystem"
   test "chmod sets the host file's mode, never setuid, and not on read-only paths", %{bin: bin} do
     code = """
     import Bitwise
@@ -141,6 +152,7 @@ defmodule Greeter.E2ETest do
     assert out =~ "in /app: {:error, :erofs}"
   end
 
+  @tag feature: "unix-sockets"
   test "unix sockets: a local listener and client round-trip, abstract names are refused", %{bin: bin} do
     code = """
     {:ok, l} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, "/tmp/app.sock"}, active: false])
@@ -158,6 +170,7 @@ defmodule Greeter.E2ETest do
     assert out =~ "abstract: {:error, :eacces}"
   end
 
+  @tag feature: "memory-alarm"
   test "raises the memory alarm, and restarts a VM that runs out of memory", %{bin: bin} do
     # First run: grow by 16 MiB every 400 ms until the 256M cap kills the VM. The marker in the
     # shared --tmp makes the restarted VM grow once, past the alarm, and release it. It holds
@@ -203,6 +216,7 @@ defmodule Greeter.E2ETest do
     assert log =~ "alarm system_memory_high_watermark cleared"
   end
 
+  @tag feature: "start-stop"
   test "stops cleanly on SIGTERM", %{bin: bin} do
     app = PackedApp.start!(bin, ["start"])
     {status, log} = PackedApp.stop(app)

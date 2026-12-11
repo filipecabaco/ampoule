@@ -1,0 +1,8 @@
+# The app as a command-line tool.
+main = "Features.CLI.main"
+home = "host"
+
+[[mounts]]
+host = "$FEATURES_DATA/made"
+guest = "/data"
+create = true

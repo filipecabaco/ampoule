@@ -3,6 +3,8 @@ defmodule Notes.E2ETest do
   # uses the API over HTTP. Postgres comes from $E2E_DATABASE_URL (a server URL, no database name).
   use ExUnit.Case, async: false
 
+  @moduletag feature: "phoenix-ecto"
+
   setup_all do
     server = System.get_env("E2E_DATABASE_URL", "ecto://postgres:postgres@127.0.0.1:5432")
     database_url = "#{server}/notes_e2e_#{System.unique_integer([:positive])}"

@@ -463,6 +463,9 @@ pub struct Manifest {
     /// `[distribution]` from ampoule.toml.
     #[serde(default)]
     pub distribution: Distribution,
+    /// The ERTS version of the payload's engine; `erts_vsn` is the release's.
+    #[serde(default)]
+    pub engine_erts: String,
     /// NIFs linked into the payload's engine (by library name).
     #[serde(default)]
     pub nifs: Vec<String>,
@@ -493,7 +496,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    pub const FORMAT: u32 = 2;
+    pub const FORMAT: u32 = 3;
 
     pub fn new(release: &ReleaseInfo, cfg: Config) -> Manifest {
         let serve = if cfg.serve.is_empty() { vec![Step::Run("start".into())] } else { cfg.serve };
@@ -510,6 +513,7 @@ impl Manifest {
             network: cfg.network,
             process: cfg.process,
             distribution: cfg.distribution,
+            engine_erts: String::new(),
             nifs: Vec::new(),
             vm_args: cfg.vm_args,
             idle_stop: cfg.idle_stop,

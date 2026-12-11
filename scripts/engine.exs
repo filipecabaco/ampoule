@@ -1,9 +1,12 @@
 #!/usr/bin/env elixir
 
-# Build the ampoule engine: ERTS compiled to wasm32-wasip1-threads (build/engine/beam.wasm) and
-# the kit `ampoule pack` relinks it from when an app has NIFs (build/engine/kit).
+# Build the ampoule engine of one OTP major, in build/engines/otp<major>: ERTS compiled to
+# wasm32-wasip1-threads (beam.wasm) and the kit `ampoule pack` relinks it from when an app has
+# NIFs (kit/). The runner is built with every engine in build/engines.
 #
-#   elixir scripts/engine.exs [STEP...] [--build DIR] [--jobs N] [--force]
+#   elixir scripts/engine.exs [STEP...] [--otp MAJOR] [--build DIR] [--jobs N] [--force]
+#
+# --otp picks the OTP major (see @otps; releases ship them all): by default the one running this.
 #
 # Steps, run in this order (default: all of them):
 # (downloads are pinned and SHA-256 checked)
@@ -12,8 +15,8 @@
 #   sources  download OTP and OpenSSL
 #   openssl  build OpenSSL for wasm (libcrypto.a, headers)
 #   aos     build libaos.a from engine/ampoule-os
-#   erts     build ERTS from a fresh, patched OTP tree (engine/patches/erts-wasi.patch)
-#   kit      assemble build/engine/{beam.wasm,kit}
+#   erts     build ERTS from a fresh, patched OTP tree (engine/patches)
+#   kit      assemble build/engines/otp<major>
 #
 # A step is skipped when its inputs are unchanged since it last succeeded (--force reruns it).
 # ERTS is always built from a fresh tree: OTP's Makefiles do not track flags, and objects left
@@ -37,8 +40,29 @@ defmodule Engine do
     "arm64-linux" => "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
     "x86_64-linux" => "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
   }
-  @otp "28.5.0.9"
-  @otp_sha256 "3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c"
+  # The OTP majors an engine can be built from, and the patches each needs. The SHA-256 is the one
+  # OTP publishes in its release's SHA256.txt. OTP 29 has crypto-static.patch's fix
+  # already. ycf-cross.patch skips OTP 27's wasm build of yielding_c_fun, a build tool that needs
+  # setjmp there: the cross build runs the host's copy. hostname-domain.patch keeps OTP 27 from
+  # looking its host name up at boot with a program a packed app does not have.
+  @otps %{
+    "27" => %{
+      vsn: "27.3.4.21",
+      sha256: "4bb23047fde3ee05acf6c3285e71aca8a601d01f970a51cc09d92b216423e989",
+      patches: ~w(erts-wasi crypto-static ycf-cross hostname-domain)
+    },
+    "28" => %{
+      vsn: "28.5.0.9",
+      sha256: "3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c",
+      patches: ~w(erts-wasi crypto-static)
+    },
+    "29" => %{
+      vsn: "29.2",
+      sha256: "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
+      patches: ~w(erts-wasi)
+    }
+  }
+  @default_otp "28"
   @openssl "3.5.9"
   @openssl_sha256 "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
 
@@ -59,14 +83,22 @@ defmodule Engine do
 
   def run(argv) do
     Logger.configure(level: :info)
-    {opts, steps} = OptionParser.parse!(argv, strict: [build: :string, jobs: :integer, force: :boolean])
+    {opts, steps} = OptionParser.parse!(argv, strict: [otp: :string, build: :string, jobs: :integer, force: :boolean])
     steps = if steps == [], do: @steps, else: steps
     for s <- steps, s not in @steps, do: fail("unknown step #{s} (steps: #{Enum.join(@steps, ", ")})")
 
     b = Path.expand(Keyword.get(opts, :build, Path.join(@root, "build")))
 
+    # A step that needs no OTP (`sdk`) runs on any.
+    host = System.otp_release()
+    major = Keyword.get(opts, :otp, if(Map.has_key?(@otps, host), do: host, else: @default_otp))
+    otp = Map.get(@otps, major) || fail("no engine for OTP #{major} (--otp: #{@otps |> Map.keys() |> Enum.sort() |> Enum.join(", ")})")
+
     ctx = %{
       build: b,
+      otp: otp,
+      # Keeps each OTP's tree, stamps and engine apart; wasi-sdk and OpenSSL are shared.
+      suffix: if(major == @default_otp, do: "", else: "-#{major}"),
       jobs: Keyword.get(opts, :jobs, System.schedulers_online()),
       force: Keyword.get(opts, :force, false)
     }
@@ -91,10 +123,10 @@ defmodule Engine do
   end
 
   defp step(:sources, ctx) do
-    tarballs = [download_path(ctx, otp_url()), download_path(ctx, openssl_url())]
+    tarballs = [download_path(ctx, otp_url(ctx)), download_path(ctx, openssl_url())]
 
-    once(ctx, :sources, [@otp, @openssl], tarballs, fn ->
-      download(ctx, otp_url(), @otp_sha256)
+    once(ctx, :"sources#{ctx.suffix}", [ctx.otp.vsn, @openssl], tarballs, fn ->
+      download(ctx, otp_url(ctx), ctx.otp.sha256)
       download(ctx, openssl_url(), @openssl_sha256)
     end)
   end
@@ -154,18 +186,18 @@ defmodule Engine do
   end
 
   defp step(:erts, ctx) do
-    check_host_otp!()
-    patch = Path.join(@root, "engine/patches/erts-wasi.patch")
+    check_host_otp!(ctx)
+    patches = for p <- ctx.otp.patches, do: Path.join(@root, "engine/patches/#{p}.patch")
     headers = Path.wildcard(Path.join(@root, "engine/ampoule-os/include/**/*.h"))
     conf = xcomp_conf(ctx)
-    inputs = [@otp, File.read!(patch), conf, @lto_make, stamp(ctx, :openssl), stamp(ctx, :aos) | Enum.map(headers, &File.read!/1)]
+    inputs = [ctx.otp.vsn, Enum.map(patches, &File.read!/1), conf, @lto_make, stamp(ctx, :openssl), stamp(ctx, :aos) | Enum.map(headers, &File.read!/1)]
 
-    once(ctx, :erts, inputs, [beam(ctx)], fn ->
+    once(ctx, :"erts#{ctx.suffix}", inputs, [beam(ctx)], fn ->
       otp = otp(ctx)
       File.rm_rf!(otp)
-      extract(download_path(ctx, otp_url()), otp)
+      extract(download_path(ctx, otp_url(ctx)), otp)
       # Not `git apply`: inside this repository it would resolve paths against the repository root.
-      cmd!("patch", ["-p1", "--forward", "--batch", "-i", patch], cd: otp)
+      for p <- patches, do: cmd!("patch", ["-p1", "--forward", "--batch", "-i", p], cd: otp)
       conf_path = Path.join(ctx.build, "erl-xcomp-#{@target}.conf")
       File.write!(conf_path, conf)
       log("configure (log: #{Path.join(ctx.build, "configure.log")})")
@@ -191,21 +223,31 @@ defmodule Engine do
   end
 
   defp step(:kit, ctx) do
-    out = Path.join(ctx.build, "engine")
+    out = Path.join(ctx.build, "engines/otp#{major(ctx.otp.vsn)}")
 
     once(
       ctx,
-      :kit,
-      [stamp(ctx, :erts)],
-      [Path.join(out, "beam.wasm"), Path.join(out, "erts_vsn"), Path.join(out, "kit/kit.json")],
+      :"kit#{ctx.suffix}",
+      [stamp(ctx, :"erts#{ctx.suffix}")],
+      Enum.map(~w(beam.wasm erts_vsn crypto.beam kit/kit.json), &Path.join(out, &1)),
       fn ->
         File.rm_rf!(out)
         File.mkdir_p!(out)
         File.cp!(beam(ctx), Path.join(out, "beam.wasm"))
         File.write!(Path.join(out, "erts_vsn"), erts_vsn(ctx) <> "\n")
+        compile_crypto(ctx, out)
         build_kit(ctx, Path.join(out, "kit"))
       end
     )
+  end
+
+  # crypto.beam, which must match the crypto NIFs linked into beam.wasm: they differ between patch
+  # releases, so the runner uses this one rather than the release's.
+  defp compile_crypto(ctx, out) do
+    check_host_otp!(ctx)
+    lib = Path.join(otp(ctx), "lib/crypto")
+    [_, vsn] = Regex.run(~r/CRYPTO_VSN = (\S+)/, File.read!(Path.join(lib, "vsn.mk")))
+    cmd!("erlc", ["+deterministic", ~s(-DCRYPTO_VSN="#{vsn}"), "-o", out, Path.join(lib, "src/crypto.erl")])
   end
 
   # ---------------------------------------------------------------------------------------------
@@ -392,14 +434,14 @@ defmodule Engine do
   # For make. Not for configure: otp_build takes TARGET as the *build* system.
   defp otp_env(ctx), do: [{"ERL_TOP", otp(ctx)}, {"TARGET", @target}]
 
-  defp check_host_otp! do
-    want = @otp |> String.split(".") |> hd()
+  defp check_host_otp!(ctx) do
+    want = major(ctx.otp.vsn)
     have = System.otp_release()
 
     if have != want,
       do:
         fail(
-          "building ERTS #{@otp} needs a host Erlang/OTP #{want} on PATH, found #{have} (run through `mise exec --`)"
+          "building ERTS #{ctx.otp.vsn} needs a host Erlang/OTP #{want} on PATH, found #{have} (run through `mise exec --`)"
         )
   end
 
@@ -429,11 +471,11 @@ defmodule Engine do
   defp clang(ctx), do: Path.join(sdk(ctx), "bin/clang")
   defp tool(ctx, name), do: Path.join(sdk(ctx), "bin/#{name}")
   defp openssl(ctx), do: Path.join(ctx.build, "openssl")
-  defp otp(ctx), do: Path.join(ctx.build, "otp")
+  defp otp(ctx), do: Path.join(ctx.build, "otp#{ctx.suffix}")
   defp beam(ctx), do: Path.join([otp(ctx), "bin", @target, "beam.smp"])
   defp downloads(ctx), do: Path.join(ctx.build, "downloads")
   defp download_path(ctx, url), do: Path.join(downloads(ctx), Path.basename(url))
-  defp otp_url, do: "https://github.com/erlang/otp/releases/download/OTP-#{@otp}/otp_src_#{@otp}.tar.gz"
+  defp otp_url(ctx), do: "https://github.com/erlang/otp/releases/download/OTP-#{ctx.otp.vsn}/otp_src_#{ctx.otp.vsn}.tar.gz"
 
   defp openssl_url,
     do: "https://github.com/openssl/openssl/releases/download/openssl-#{@openssl}/openssl-#{@openssl}.tar.gz"

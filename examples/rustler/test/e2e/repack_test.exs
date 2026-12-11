@@ -1,6 +1,8 @@
 defmodule TextKit.RepackTest do
   use ExUnit.Case, async: false
 
+  @moduletag feature: "nif-rust"
+
   test "packing again compiles none of the NIF's dependencies" do
     PackedApp.pack!()
     ampoule = System.get_env("AMPOULE") || System.find_executable("ampoule")
