@@ -1,7 +1,6 @@
 #!/bin/sh
-# Installs ampoule: the archive for this machine, then the lean runtime of every other platform,
-# so `ampoule release --target T` packs for any of them, offline once installed. Every file is
-# checked against the SHA256SUMS of the same release. Nothing outside the install directory is
+# Installs ampoule: the archive for this machine. What packing for another platform needs, ampoule
+# downloads the first time you do. Every file is checked against the SHA256SUMS of the same release. Nothing outside the install directory is
 # touched: no sudo, no shell profile edits; it prints the PATH line for you to add.
 #
 #   curl -fsSL https://filipecabaco.github.io/ampoule/install.sh | sh
@@ -12,7 +11,7 @@
 # Settings, as environment variables:
 #   AMPOULE_HOME=DIR          where to install (default: ~/ampoule)
 #   AMPOULE_VERSION=0.1.12    a release to install (default: the latest)
-#   AMPOULE_ALL_RUNTIMES=0    only this machine's runtime, not the other platforms'
+#   AMPOULE_ALL_RUNTIMES=1    add the other platforms' runtimes now, to pack for them offline
 
 set -eu
 
@@ -87,7 +86,7 @@ for old in ampoule ampoule-aarch64-darwin ampoule-x86_64-darwin ampoule-aarch64-
 done
 cp -R "$tmp/$top/." "$home_dir/"
 
-if [ "${AMPOULE_ALL_RUNTIMES:-1}" != 0 ]; then
+if [ "${AMPOULE_ALL_RUNTIMES:-0}" != 0 ]; then
   for target in $targets; do
     [ "$target" = "$host" ] && continue
     say "Adding the $target runtime, to pack for it"

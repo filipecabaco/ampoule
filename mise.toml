@@ -14,7 +14,7 @@ description = "Build the engine (ERTS for wasm) and the NIF kit into build/"
 run = "elixir scripts/engine.exs"
 
 [tasks.ios]
-description = "Build the iOS runtime (ERTS as liberlang.xcframework for iPhone/iPad and the simulator) into build/ios; macOS only"
+description = "Build the iOS runtime (ERTS as liberlang.xcframework for iPhone/iPad and the simulator) into build/ios/otp28; macOS only"
 run = "elixir scripts/ios.exs"
 
 [tasks.build]

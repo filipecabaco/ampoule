@@ -45,7 +45,7 @@ running needs nothing.
   and restart-on-failure since v0.1.4.
 - Distribution with or without epmd (one node per address without the host's epmd); NIF threads must return rather than call `enif_thread_exit`.
 - iPhone and iPad since v0.1.9: `--target ios` stages the release with ERTS as a static library (`liberlang.xcframework`) for the app to link in and boot with `erl_start`; verified on an iPad (OTP 28 boots in about 260 ms; crypto, DNS and TLS work).
-- Released: v0.1.9 on GitHub Releases, one binary and one archive (with the NIF kit, and on macOS the iOS runtime) per target.
+- Released: v0.1.9 on GitHub Releases, one binary and one archive per target; the NIF kits and iOS runtimes download when packing needs them.
 
 ## Brand Commitments
 

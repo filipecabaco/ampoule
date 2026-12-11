@@ -4,9 +4,9 @@
          /* gethostname requires len to be max(hostname) + 1 */
  	if (IS_SOCKET_ERROR(sock_hostname(tbuf, INET_MAXHOSTNAMELEN + 1)))
  	    return ctl_error(sock_errno(), rbuf, rsize);
-+#if defined(__wasi__)
++#if defined(__wasi__) || defined(__IOS__)
 +	/* ampoule: OTP 27 looks a host name without a domain up at boot, before it reads inetrc,
-+	 * with inet_gethost: a program a packed app does not have, so the VM halts. */
++	 * with inet_gethost: a program the app does not have, so the VM halts. */
 +	if (!strchr(tbuf, '.') && strlen(tbuf) + sizeof(".localdomain") <= sizeof(tbuf))
 +	    strcat(tbuf, ".localdomain");
 +#endif

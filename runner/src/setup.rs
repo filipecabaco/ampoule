@@ -92,17 +92,33 @@ fn install_kit(cache: &Path, engine: &Source, force: bool) -> Result<()> {
         eprintln!("the OTP {otp} engine kit is already installed at {} (--force reinstalls)", dest.display());
         return Ok(());
     }
-    if !crate::fetch::enabled() {
-        bail!("the engine kit is not installed and AMPOULE_NO_FETCH is set; set AMPOULE_KIT to a kit/ directory");
+    let instead = format!("set AMPOULE_KIT to the kit (scripts/engine.exs builds it into build/engines/otp{otp}/kit)");
+    install_asset(cache, &crate::fetch::release_base(crate::VERSION), &format!("ampoule-kit-otp{otp}.tar.gz"), &dest, "kit", &instead)
+}
+
+/// The iOS runtime of an OTP major, in the cache: downloaded the first time.
+pub fn ios_runtime(otp: &str) -> Result<PathBuf> {
+    let cache = crate::toolchain::cache_dir().context("there is no HOME to keep the iOS runtime in; set AMPOULE_IOS_RUNTIME instead")?;
+    let dest = cache.join(format!("ios-{}-otp{otp}", crate::VERSION));
+    if !crate::ios::is_runtime(&dest) {
+        std::fs::create_dir_all(&cache).with_context(|| format!("creating {}", cache.display()))?;
+        let instead = format!("set AMPOULE_IOS_RUNTIME to the runtime (scripts/ios.exs builds it into build/ios/otp{otp})");
+        install_asset(&cache, &crate::fetch::release_base(crate::VERSION), &format!("ampoule-ios-otp{otp}.tar.gz"), &dest, "ios", &instead)?;
     }
-    let version = crate::VERSION;
-    let name = format!("ampoule-kit-otp{otp}.tar.gz");
-    let base = crate::fetch::release_base(version);
-    eprintln!("==> downloading the OTP {otp} engine kit from ampoule {version} ({base}/{name})");
-    let sums = crate::fetch::curl(&format!("{base}/SHA256SUMS"))?;
-    let want = crate::fetch::expected(&String::from_utf8_lossy(&sums), &name)
-        .with_context(|| format!("{name} is not in the SHA256SUMS of ampoule {version}; a development build has no release to take the kit from, so set AMPOULE_KIT (scripts/engine.exs builds it into build/engines/otp{otp}/kit)"))?;
-    unpack_download(cache, &format!("{base}/{name}"), &want, &dest, "kit")
+    Ok(dest)
+}
+
+/// Install `name`, a tarball of the release at `base`, into `dest`. `instead` says what to do
+/// when it cannot be downloaded.
+fn install_asset(cache: &Path, base: &str, name: &str, dest: &Path, tag: &str, instead: &str) -> Result<()> {
+    if !crate::fetch::enabled() {
+        bail!("{name} is not installed and AMPOULE_NO_FETCH is set; {instead}");
+    }
+    eprintln!("==> downloading {base}/{name}");
+    let sums = crate::fetch::curl(&format!("{base}/SHA256SUMS"))
+        .with_context(|| format!("could not download {name} (a development build has no release to take it from); {instead}"))?;
+    let want = crate::fetch::expected(&String::from_utf8_lossy(&sums), name).with_context(|| format!("{name} is not in {base}/SHA256SUMS; {instead}"))?;
+    unpack_download(cache, &format!("{base}/{name}"), &want, dest, tag)
 }
 
 /// Download `url` (checked against `sha256`), unpack it under a private staging name without its
@@ -178,6 +194,39 @@ mod tests {
             let (host, sha) = host_pin(arch, os).unwrap();
             assert!(engine.contains(&format!("\"{host}\" => \"{sha}\"")), "{host} differs from scripts/engine.exs");
         }
+    }
+
+    /// scripts/ios.exs builds its runtimes from the engines' OTP versions and OpenSSL.
+    #[test]
+    fn ios_pins_match_engine_script() {
+        let ios = include_str!("../../scripts/ios.exs");
+        let pins = |l: &&str| ["vsn: \"", "sha256: \"", "@openssl \"", "@openssl_sha256 \""].iter().any(|p| l.starts_with(p));
+        let engine: Vec<_> = include_str!("../../scripts/engine.exs").lines().map(str::trim).filter(pins).collect();
+        assert!(engine.len() >= 4, "{engine:?}");
+        for pin in engine {
+            assert!(ios.contains(pin.trim_end_matches(',')), "{pin} differs from scripts/engine.exs");
+        }
+    }
+
+    #[test]
+    fn a_release_asset_is_checked_and_unpacked_without_its_top_directory() {
+        let dir = crate::TestDir::new("setup-asset");
+        std::fs::create_dir_all(dir.0.join("release/ios")).unwrap();
+        std::fs::write(dir.0.join("release/ios/runtime.json"), b"{}").unwrap();
+        let release = dir.0.join("release");
+        let tarball = release.join("a.tar.gz");
+        assert!(Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&release).arg("ios").status().unwrap().success());
+        let base = format!("file://{}", release.display());
+        let dest = dir.0.join("dest");
+
+        std::fs::write(release.join("SHA256SUMS"), format!("{}  a.tar.gz\n", "0".repeat(64))).unwrap();
+        assert!(install_asset(&dir.0, &base, "a.tar.gz", &dest, "a", "build it").is_err() && !dest.exists());
+
+        std::fs::write(release.join("SHA256SUMS"), format!("{}  a.tar.gz\n", sha256_file(&tarball).unwrap())).unwrap();
+        install_asset(&dir.0, &base, "a.tar.gz", &dest, "a", "build it").unwrap();
+        assert!(dest.join("runtime.json").is_file());
+        let missing = install_asset(&dir.0, &base, "b.tar.gz", &dest, "b", "build it").unwrap_err().to_string();
+        assert!(missing.contains("build it"), "{missing}");
     }
 
     #[test]

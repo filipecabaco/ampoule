@@ -340,9 +340,11 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
         None => release.parent().and_then(Path::parent).map(|p| p.join("ampoule")).unwrap_or_else(|| PathBuf::from("ampoule")),
     };
 
+    let source = engines::for_release(&info)?;
+
     // iOS is not a binary: the release itself, for ERTS linked into the app (see `ios`).
     if a.targets.iter().any(|t| t == ios::TARGET) {
-        let out = ios::pack(release, &info, a.allow_native, &out_dir, &ios::locate()?)?;
+        let out = ios::pack(release, &info, a.allow_native, &out_dir, &ios::locate(source.otp)?)?;
         println!("{}", out.display());
         if a.targets.iter().all(|t| t == ios::TARGET) {
             eprintln!("==> packed in {:.1}s", started.elapsed().as_secs_f64());
@@ -350,7 +352,6 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
         }
     }
 
-    let source = engines::for_release(&info)?;
     let mut config = load_config(a.config.as_deref())?;
     // How to build the NIFs: for packing only, so it stays out of the manifest.
     let nif_builds = std::mem::take(&mut config.nifs);

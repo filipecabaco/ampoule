@@ -1,8 +1,8 @@
 # On a version tag: build ampoule for every target and publish a GitHub release with, per target,
-# a tarball (ampoule with the engine of every OTP major, the lean runtime, on macOS the iOS
-# runtime, LICENSE, NOTICE, README.md) under a versioned and an unversioned name, and the bare
+# a tarball (ampoule with the engine of every OTP major, the lean runtime, LICENSE, NOTICE,
+# README.md) under a versioned and an unversioned name, and the bare
 # lean runtime (no engine or Cranelift: what packed apps start from, also for cross-target
-# packing); the NIF kit of each OTP major, which packing downloads for an app with NIFs; and
+# packing); for each OTP major, the NIF kit and the iOS runtime, which packing downloads; and
 # SHA256SUMS.
 name: release
 
@@ -23,10 +23,15 @@ jobs:
       otp: ${{ matrix.otp }}
 
   ios:
+    strategy:
+      matrix:
+        otp: ["27", "28", "29"]
     uses: ./.github/workflows/ios.yml
+    with:
+      otp: ${{ matrix.otp }}
 
   build:
-    needs: [engine, ios]
+    needs: engine
     strategy:
       fail-fast: true
       matrix:
@@ -43,13 +48,6 @@ jobs:
         with:
           pattern: otp*
           path: build/engines
-
-      # `ampoule pack --target ios` reads it from ios/ next to the binary.
-      - uses: actions/download-artifact@v8
-        if: runner.os == 'macOS'
-        with:
-          name: ios
-          path: build/ios/runtime
 
       - uses: dtolnay/rust-toolchain@v1
         with:
@@ -74,8 +72,6 @@ jobs:
           cp "runner/target/${{ matrix.target }}/release/ampoule" "dist/$pkg/"
           # The lean runtime (no Cranelift), next to ampoule: packed apps start from it.
           cp "runner/target/lean/${{ matrix.target }}/release/ampoule" "dist/$pkg/ampoule-${{ matrix.name }}"
-
-          if [ -d build/ios/runtime ]; then cp -R build/ios/runtime "dist/$pkg/ios"; fi
           cp -R LICENSE NOTICE README.md docs "dist/$pkg/"
           tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
           # The same archive under a name without the version, unpacking to ampoule/, so
@@ -99,7 +95,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [build, ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -115,11 +111,19 @@ jobs:
           pattern: otp*
           path: engines
 
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ios-otp*
+          path: ios
+
       # The same on every platform. setup.rs downloads them.
-      - name: Package the NIF kits
+      - name: Package the NIF kits and iOS runtimes
         run: |
           for engine in engines/otp*; do
             tar -C "$engine" -czf "dist/ampoule-kit-$(basename "$engine").tar.gz" kit
+          done
+          for runtime in ios/ios-otp*; do
+            tar -C ios --transform "s,^$(basename "$runtime"),ios," -czf "dist/ampoule-$(basename "$runtime").tar.gz" "$(basename "$runtime")"
           done
 
       - name: Create the release

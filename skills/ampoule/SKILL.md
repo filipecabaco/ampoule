@@ -19,8 +19,8 @@ matches the task before giving detailed answers (see "Where to look" below).
 - The packing machine needs Elixir and Erlang/OTP 27, 28 or 29. Packing finds which one built the
   release; `ampoule version` lists the majors it packs, and it refuses any other.
 - Check that ampoule is installed: `ampoule version`. If not, install it. The script detects the
-  machine, installs into `~/ampoule` with every platform's runtime (so any `--target` works), and
-  checks each file against the release's checksums; `AMPOULE_VERSION=0.1.12` before `sh` pins a
+  machine, installs into `~/ampoule`, and checks the download against the release's checksums (packing
+  for another `--target` downloads what it needs); `AMPOULE_VERSION=0.1.12` before `sh` pins a
   release:
 
   ```sh

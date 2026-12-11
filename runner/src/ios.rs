@@ -20,13 +20,23 @@ use crate::config::ReleaseInfo;
 
 pub const TARGET: &str = "ios";
 
-/// The runtime: `$AMPOULE_IOS_RUNTIME`, else `ios/` next to this executable (the macOS releases
-/// carry it), which is the directory scripts/ios.exs writes as build/ios.
-pub fn locate() -> Result<PathBuf> {
-    let candidates = [std::env::var_os("AMPOULE_IOS_RUNTIME").map(PathBuf::from), std::env::current_exe()?.parent().map(|d| d.join("ios"))];
-    candidates.into_iter().flatten().find(|d| d.join("liberlang.xcframework").is_dir() && d.join("runtime.json").is_file()).context(
-        "iOS runtime not found: put the ios/ directory from an ampoule release for macOS next to the binary, or set AMPOULE_IOS_RUNTIME (scripts/ios.exs builds it into build/ios)",
-    )
+/// The runtime of an OTP major: `$AMPOULE_IOS_RUNTIME`, which scripts/ios.exs writes as
+/// build/ios/otp<major>, else this ampoule's release's, downloaded the first time.
+pub fn locate(otp: &str) -> Result<PathBuf> {
+    let Some(dir) = std::env::var_os("AMPOULE_IOS_RUNTIME").filter(|d| !d.is_empty()).map(PathBuf::from) else {
+        return crate::setup::ios_runtime(otp);
+    };
+    if !is_runtime(&dir) {
+        bail!(
+            "AMPOULE_IOS_RUNTIME ({}) holds no liberlang.xcframework and runtime.json (scripts/ios.exs builds them into build/ios/otp<major>)",
+            dir.display()
+        );
+    }
+    Ok(dir)
+}
+
+pub fn is_runtime(dir: &Path) -> bool {
+    dir.join("liberlang.xcframework").is_dir() && dir.join("runtime.json").is_file()
 }
 
 pub fn pack(release: &Path, info: &ReleaseInfo, allow_native: bool, out_dir: &Path, runtime: &Path) -> Result<PathBuf> {

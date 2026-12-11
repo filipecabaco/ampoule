@@ -43,7 +43,7 @@
   was tested over TCP (`inet_tcp_dist`) on one machine; TLS distribution was not.
 - NIF threads: a thread a NIF starts must return from its function. `enif_thread_exit` ends the
   thread without the cleanup wasi-libc would do, so joining that thread never returns.
-- OTP version: a release must be built with OTP 27, 28 or 29 (OTP 28 for iOS).
+- OTP version: a release must be built with OTP 27, 28 or 29.
 - OTP's `socket` and `net` modules are not in the engine; `gen_tcp`, `gen_udp` and `inet` are.
 - Precompressed static files: packing drops `.gz` and `.br` files, along with sources, docs, `.map`
   files, host libraries and shell scripts outside `priv/`. `Plug.Static` falls back to the

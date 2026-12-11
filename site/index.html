@@ -121,7 +121,7 @@
                   <span data-copy-label>Copy</span>
                 </button>
             </div>
-            <p class="needs">It installs ampoule into <code>~/ampoule</code> with the runtime for every platform, checks each file against the release’s checksums, and prints the line to add to your <code>PATH</code>. It needs no sudo and edits no shell profile. <a href="install.sh">Read the script</a> first, pin a version with <code>AMPOULE_VERSION=0.1.12</code>, or <a href="https://github.com/filipecabaco/ampoule/blob/main/docs/getting-started.md">install by hand</a>.</p>
+            <p class="needs">It installs ampoule into <code>~/ampoule</code>, checks the download against the release’s checksums, and prints the line to add to your <code>PATH</code>. It needs no sudo and edits no shell profile. <a href="install.sh">Read the script</a> first, pin a version with <code>AMPOULE_VERSION=0.1.12</code>, or <a href="https://github.com/filipecabaco/ampoule/blob/main/docs/getting-started.md">install by hand</a>.</p>
           </div>
         </li>
 
@@ -340,7 +340,7 @@ host = "$PWD"</code></pre>
           <article class="fit">
             <div class="fit-text">
               <h4>Into an iPhone or iPad app</h4>
-              <p><code>--target ios</code> writes the release and ERTS as an xcframework for the app to link, with the runtime from the macOS archive. iOS runs no second process, so there is no file to pack for it.</p>
+              <p><code>--target ios</code> writes the release and ERTS as an xcframework for the app to link, with a runtime ampoule downloads the first time. iOS runs no second process, so there is no file to pack for it.</p>
             </div>
             <div class="fit-code">
               <pre class="cmd"><code><span class="p">$</span> ampoule release --target ios</code></pre>

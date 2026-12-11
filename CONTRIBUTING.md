@@ -9,7 +9,7 @@ checks and built under `build/`, which is not checked in.
 mise install                 # Erlang/OTP 28 and Elixir (see mise.toml); Rust via runner/rust-toolchain.toml
 mise run engine              # build/engines/otp28: ERTS for wasm, and the NIF kit   (elixir scripts/engine.exs)
 mise run build               # runner/target/release/ampoule                (cargo build --release)
-mise run ios                 # build/ios: the iOS runtime; macOS with Xcode  (elixir scripts/ios.exs)
+mise run ios                 # build/ios/otp28: the iOS runtime; macOS with Xcode  (elixir scripts/ios.exs)
 mise run lint                # rustfmt, clippy
 mise run test                # unit tests
 mise run smoke               # pack test/fixture and check the packed app end to end
@@ -103,20 +103,21 @@ it (`@tag feature: "mounts"`) does. One with no test fails, so a new feature nee
 test: in `test/features`, or in the example that shows it.
 
 There is an engine for each OTP major in `@otps` in `scripts/engine.exs`, built with a host
-Erlang/OTP of that major (`--otp 29`). Releases ship them all; one is enough to work on.
+Erlang/OTP of that major (`--otp 29`), and an iOS runtime for each in `scripts/ios.exs`. Releases ship them all; one is enough to work on.
 
 ## Releasing
 
 Bump `version` in `runner/Cargo.toml`, move the `Unreleased` entries in `CHANGELOG.md` under the new
 version, and push a `v*` tag. `.github/workflows/release.yml` builds `ampoule` and the lean runtime
-for all four targets, with the engines from `engine.yml` and the iOS runtime from `ios.yml`, and
+for all four targets, with the engines from `engine.yml` and the iOS runtimes from `ios.yml`, and
 publishes a GitHub release with:
 
 - `ampoule-<version>-<target>.tar.gz` per target, and the same archive as `ampoule-<target>.tar.gz`
   unpacking to `ampoule/`. Each holds `ampoule`, the lean runtime `ampoule-<target>`,
-  LICENSE, NOTICE, README.md and `docs/`; the macOS ones also hold `ios/`.
+  LICENSE, NOTICE, README.md and `docs/`.
 - the lean runtime on its own as `ampoule-<target>`, for packing for another target.
-- the NIF kits, as `ampoule-kit-otp<major>.tar.gz`.
+- the NIF kits and iOS runtimes, as `ampoule-kit-otp<major>.tar.gz` and
+  `ampoule-ios-otp<major>.tar.gz`.
 - `SHA256SUMS`.
 
 `.github/workflows/pages.yml` publishes `site/` to GitHub Pages on every push to `main`.

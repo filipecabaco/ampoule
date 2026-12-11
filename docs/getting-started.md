@@ -14,15 +14,13 @@ ampoule version
 ```
 
 The [install script](../site/install.sh) finds the machine's OS and CPU, downloads that release's
-archive, and adds the lean runtime of every other platform, so `ampoule release --target T` packs
-for any of them, offline once installed. It checks every file against the release's `SHA256SUMS`,
-needs no sudo and edits no shell profile. Its settings are environment variables:
+archive. It checks it against the release's `SHA256SUMS`, needs no sudo and edits no shell profile. Its settings are environment variables:
 
 | Variable | Default | |
 |---|---|---|
 | `AMPOULE_VERSION` | the latest | a release to install, e.g. `0.1.12` |
 | `AMPOULE_HOME` | `~/ampoule` | where to install |
-| `AMPOULE_ALL_RUNTIMES` | `1` | `0` installs only this machine's runtime |
+| `AMPOULE_ALL_RUNTIMES` | `0` | `1` adds the other platforms' runtimes, to pack for them offline |
 
 ```sh
 curl -fsSL https://filipecabaco.github.io/ampoule/install.sh | AMPOULE_VERSION=0.1.12 sh
@@ -45,14 +43,14 @@ ampoule version
 ```
 
 The archive holds `ampoule`, the lean runtime `ampoule-<target>` that packed apps start from,
-LICENSE, NOTICE, README.md and this documentation (`docs/`). The macOS archives also hold the iOS
-runtime (`ios/`). Keep them together: `ampoule` looks for the runtime and `ios/` next to itself.
+LICENSE, NOTICE, README.md and this documentation (`docs/`). Keep them together: `ampoule` looks for
+the runtime next to itself.
 `ampoule-<version>-<target>.tar.gz` is the same archive for one version, unpacking to
 `ampoule-<version>-<target>/`.
 
 The bare `ampoule-<target>` on the releases page is the lean runtime on its own. Packing for a
-platform uses it from next to `ampoule`, where the install script puts them all, and otherwise
-downloads it from the same release. It cannot pack on its own.
+platform uses it from next to `ampoule` when it is there, and otherwise downloads it from the
+same release. It cannot pack on its own.
 
 Apps with NIFs also need wasi-sdk 34 and the NIF kit. Packing downloads them into
 `~/.cache/ampoule` the first time, for every project on the machine, so an app in another directory

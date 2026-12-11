@@ -1,10 +1,15 @@
-# Builds the iOS runtime (ERTS, OTP's static NIFs and OpenSSL as liberlang.xcframework, for
-# iPhone/iPad and the Apple Silicon simulator) and uploads it as the `ios` artifact. It needs Xcode,
-# so it is built on macOS, once, and reused from the cache until its inputs change.
+# Builds the iOS runtime of one OTP major (ERTS, OTP's static NIFs and OpenSSL as liberlang.xcframework, for
+# iPhone/iPad and the Apple Silicon simulator) and uploads it as the `ios-otp<major>` artifact. It needs
+# Xcode, so it is built on macOS, booted in a simulator, and reused from the cache until its inputs change.
 name: ios
 
 on:
   workflow_call:
+    inputs:
+      otp:
+        description: The OTP major, one of scripts/ios.exs's @otps
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -12,30 +17,37 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      # The host OTP that builds it: the same major.
+      HOST_OTP: ${{ fromJSON('{"27":"27.3.4.21","28":"28.5.0.9","29":"29.2"}')[inputs.otp] }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/cache@v6
         id: cache
         with:
-          path: build/ios/runtime
-          key: ios-${{ hashFiles('scripts/ios.exs', 'engine/patches/erts-ios.patch') }}-${{ runner.os }}
+          path: build/ios/otp${{ inputs.otp }}
+          key: ios-otp${{ inputs.otp }}-${{ hashFiles('scripts/ios.exs', 'engine/ios-test.c', 'engine/patches/**') }}-${{ runner.os }}
 
       - uses: erlef/setup-beam@v1.24.1
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          otp-version: "28.5.0.9"
+          otp-version: ${{ env.HOST_OTP }}
           elixir-version: "1.20.5"
+          version-type: strict
 
       - name: Build the runtime
         if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          elixir scripts/ios.exs
-          mkdir -p build/ios/runtime
-          cp -R build/ios/liberlang.xcframework build/ios/runtime.json build/ios/runtime/
+        run: elixir scripts/ios.exs --otp ${{ inputs.otp }}
+
+      - name: Boot it in a simulator
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: elixir scripts/ios.exs test --otp ${{ inputs.otp }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ios
-          path: build/ios/runtime
+          name: ios-otp${{ inputs.otp }}
+          path: build/ios/otp${{ inputs.otp }}
           if-no-files-found: error

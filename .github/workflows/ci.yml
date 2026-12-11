@@ -25,6 +25,16 @@ jobs:
     with:
       otp: ${{ matrix.otp }}
 
+  # What releases publish for `--target ios`: built here too, so a change that breaks it shows.
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        otp: ["27", "28", "29"]
+    uses: ./.github/workflows/ios.yml
+    with:
+      otp: ${{ matrix.otp }}
+
   lint:
     needs: engine
     strategy:

@@ -1,27 +1,34 @@
 #!/usr/bin/env elixir
 
-# Build the iOS runtime: ERTS as a static library for iPhone/iPad and the Apple Silicon simulator
-# (build/ios/liberlang.xcframework), which `ampoule pack --target ios` pairs with a release.
+# Build the iOS runtime of one OTP major: ERTS as a static library for iPhone/iPad and the Apple
+# Silicon simulator (build/ios/otp<major>/liberlang.xcframework), which `ampoule pack --target ios`
+# pairs with a release.
 #
-#   elixir scripts/ios.exs [STEP...] [--build DIR] [--jobs N] [--force]
+#   elixir scripts/ios.exs [STEP...] [--otp MAJOR] [--build DIR] [--jobs N] [--force]
+#
+# --otp picks the OTP major (see @otps): by default the one running this.
 #
 # Steps, run in this order (default: all of them):
 # (downloads are pinned and SHA-256 checked, the same as scripts/engine.exs)
 #
 #   sources    download OTP and OpenSSL
 #   openssl    build OpenSSL for each slice (libcrypto.a)
-#   erts       build ERTS for each slice from a fresh, patched OTP tree (engine/patches/erts-ios.patch)
-#   framework  join the slices into build/ios/liberlang.xcframework, with runtime.json
+#   erts       build ERTS for each slice from a fresh, patched OTP tree (engine/patches)
+#   framework  join the slices into build/ios/otp<major>/liberlang.xcframework, with runtime.json
+#
+# Only when named:
+#
+#   test       boot it in a simulator, and check OTP's native code loads
 #
 # Why native ERTS and not the wasm engine: a device forbids starting a child process and mapping
 # executable memory, and wasmtime's interpreter (Pulley) has no shared memory, which the engine's
 # schedulers need. ERTS's own interpreter, linked into the app as ordinary signed code, needs
 # neither: the app calls erl_start/2 on a thread of its own.
 #
-# The patch: OTP compiles its static crypto NIF without what configure found (@SSL_FLAGS@,
-# @DEFS@), which the shared one gets through CFLAGS. Without HAVE_OPENSSL_CRYPTO_MEMCMP,
+# erts-ios.patch: OTP 27 and 28 compile their static crypto NIF without what configure found
+# (@SSL_FLAGS@, @DEFS@), which the shared one gets through CFLAGS. Without HAVE_OPENSSL_CRYPTO_MEMCMP,
 # crypto:hash_equals/2 answers notsup, and every TLS record then fails to decode
-# ("malformed_handshake_data").
+# ("malformed_handshake_data"). The others are scripts/engine.exs's.
 #
 # Needs macOS with Xcode, and a host Erlang/OTP of the same major on PATH (`mise install`).
 
@@ -30,10 +37,26 @@ Mix.install([{:req, "~> 0.7"}])
 defmodule Ios do
   @root Path.expand("..", __DIR__)
   @steps ~w(sources openssl erts framework)
+  @extra ~w(test)
 
-  # The same sources as scripts/engine.exs: a release's OTP must match the runtime it runs on.
-  @otp "28.5.0.9"
-  @otp_sha256 "3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c"
+  # The same sources as scripts/engine.exs (a test in setup.rs checks), with the patches each needs.
+  @otps %{
+    "27" => %{
+      vsn: "27.3.4.21",
+      sha256: "4bb23047fde3ee05acf6c3285e71aca8a601d01f970a51cc09d92b216423e989",
+      patches: ~w(erts-ios ycf-cross hostname-domain)
+    },
+    "28" => %{
+      vsn: "28.5.0.9",
+      sha256: "3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c",
+      patches: ~w(erts-ios)
+    },
+    "29" => %{
+      vsn: "29.2",
+      sha256: "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
+      patches: []
+    }
+  }
   @openssl "3.5.9"
   @openssl_sha256 "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
 
@@ -55,20 +78,25 @@ defmodule Ios do
 
   def run(argv) do
     Logger.configure(level: :info)
-    {opts, steps} = OptionParser.parse!(argv, strict: [build: :string, jobs: :integer, force: :boolean])
+    {opts, steps} = OptionParser.parse!(argv, strict: [otp: :string, build: :string, jobs: :integer, force: :boolean])
     steps = if steps == [], do: @steps, else: steps
-    for s <- steps, s not in @steps, do: fail("unknown step #{s} (steps: #{Enum.join(@steps, ", ")})")
+    for s <- steps, s not in (@steps ++ @extra), do: fail("unknown step #{s} (steps: #{Enum.join(@steps ++ @extra, ", ")})")
     if not match?({:unix, :darwin}, :os.type()), do: fail("the iOS runtime builds on macOS only (it needs Xcode)")
 
     b = Path.expand(Keyword.get(opts, :build, Path.join(@root, "build")))
 
+    major = Keyword.get(opts, :otp, System.otp_release())
+    otp = Map.get(@otps, major) || fail("no iOS runtime for OTP #{major} (--otp: #{@otps |> Map.keys() |> Enum.sort() |> Enum.join(", ")})")
+
     ctx = %{
       build: b,
+      major: major,
+      otp: otp,
       jobs: Keyword.get(opts, :jobs, System.schedulers_online()),
       force: Keyword.get(opts, :force, false)
     }
 
-    for s <- @steps, s in steps do
+    for s <- @steps ++ @extra, s in steps do
       step(String.to_atom(s), ctx)
     end
   end
@@ -77,10 +105,10 @@ defmodule Ios do
   # Steps
 
   defp step(:sources, ctx) do
-    tarballs = [download_path(ctx, otp_url()), download_path(ctx, openssl_url())]
+    tarballs = [download_path(ctx, otp_url(ctx)), download_path(ctx, openssl_url())]
 
-    once(ctx, :ios_sources, [@otp, @openssl], tarballs, fn ->
-      download(ctx, otp_url(), @otp_sha256)
+    once(ctx, :"ios_sources_#{ctx.major}", [ctx.otp.vsn, @openssl], tarballs, fn ->
+      download(ctx, otp_url(ctx), ctx.otp.sha256)
       download(ctx, openssl_url(), @openssl_sha256)
     end)
   end
@@ -106,20 +134,20 @@ defmodule Ios do
   end
 
   defp step(:erts, ctx) do
-    check_host_otp!()
-    patch = Path.join(@root, "engine/patches/erts-ios.patch")
+    check_host_otp!(ctx)
+    patches = for p <- ctx.otp.patches, do: Path.join(@root, "engine/patches/#{p}.patch")
 
     for s <- @slices do
-      inputs = [@otp, File.read!(patch), s, xcode(ctx), stamp(ctx, :"ios_openssl_#{s.id}")]
+      inputs = [ctx.otp.vsn, Enum.map(patches, &File.read!/1), s, xcode(ctx), stamp(ctx, :"ios_openssl_#{s.id}")]
 
-      once(ctx, :"ios_erts_#{s.id}", inputs, [slice_lib(ctx, s)], fn ->
+      once(ctx, erts_step(ctx, s), inputs, [slice_lib(ctx, s)], fn ->
         # Always a fresh tree: OTP's Makefiles do not track flags, and objects left from an
         # earlier configuration silently keep its feature macros.
-        otp = Path.join(ios(ctx), "otp-#{s.id}")
+        otp = Path.join(ios(ctx), "otp#{ctx.major}-#{s.id}")
         File.rm_rf!(otp)
-        extract(download_path(ctx, otp_url()), otp)
+        extract(download_path(ctx, otp_url(ctx)), otp)
         # Not `git apply`: inside this repository it would resolve paths against the repository root.
-        cmd!("patch", ["-p1", "--forward", "--batch", "-i", patch], cd: otp)
+        for p <- patches, do: cmd!("patch", ["-p1", "--forward", "--batch", "-i", p], cd: otp)
 
         conf = Path.join(ios(ctx), "erl-xcomp-#{s.xcomp}.conf")
 
@@ -173,18 +201,19 @@ defmodule Ios do
 
   defp step(:framework, ctx) do
     out = framework(ctx)
-    inputs = for s <- @slices, do: stamp(ctx, :"ios_erts_#{s.id}")
+    inputs = for s <- @slices, do: stamp(ctx, erts_step(ctx, s))
 
-    once(ctx, :ios_framework, inputs, [out, Path.join(ios(ctx), "runtime.json")], fn ->
+    once(ctx, :"ios_framework_#{ctx.major}", inputs, [out, runtime_json(ctx)], fn ->
       File.rm_rf!(out)
       libraries = Enum.flat_map(@slices, &["-library", slice_lib(ctx, &1)])
+      File.mkdir_p!(Path.dirname(out))
       cmd!("xcodebuild", ["-create-xcframework" | libraries] ++ ["-output", out])
 
       [erts | _] = for s <- @slices, uniq: true, do: slice_erts_vsn(ctx, s)
 
       runtime = %{
         format: 1,
-        otp: @otp,
+        otp: ctx.otp.vsn,
         erts_vsn: erts,
         openssl: @openssl,
         min_ios: @min_ios,
@@ -194,11 +223,51 @@ defmodule Ios do
         system_libs: ["c++"]
       }
 
-      File.write!(Path.join(ios(ctx), "runtime.json"), JSON.encode!(runtime))
+      File.write!(runtime_json(ctx), JSON.encode!(runtime))
 
       size = for s <- @slices, reduce: 0, do: (acc -> acc + File.stat!(slice_lib(ctx, s)).size)
-      log("liberlang.xcframework: OTP #{@otp}, ERTS #{erts}, #{length(@slices)} slices, #{div(size, 1_048_576)} MiB")
+      log("liberlang.xcframework: OTP #{ctx.otp.vsn}, ERTS #{erts}, #{length(@slices)} slices, #{div(size, 1_048_576)} MiB")
     end)
+  end
+
+  # The host's OTP, of the same major, is the release: its .beam files and nothing native.
+  defp step(:test, ctx) do
+    check_host_otp!(ctx)
+    slice = Enum.find(@slices, &(&1.id == "ios-arm64-simulator"))
+    bin = Path.join(ios(ctx), "test-otp#{ctx.major}")
+
+    cmd!(
+      "xcrun",
+      ~w(--sdk iphonesimulator clang -arch arm64 #{slice.min} -o) ++
+        [bin, Path.join(@root, "engine/ios-test.c"), Path.join(framework(ctx), "#{slice.id}/liberlang.a"), "-lc++"]
+    )
+
+    # crypto:hash_equals/2 is what erts-ios.patch is for.
+    check = ~S"""
+    {module, _} = code:ensure_loaded(asn1rt_nif),
+    true = crypto:hash_equals(crypto:hash(sha256, <<"a">>), crypto:hash(sha256, <<"a">>)),
+    {ok, _} = inet:gethostname(),
+    erlang:display({booted, erlang:system_info(otp_release)}),
+    halt(0).
+    """
+
+    root = to_string(:code.root_dir())
+    boot = Path.join(root, "bin/start_clean")
+    args = ["--", "-root", root, "-bindir", "/nonexistent", "-progname", "erl", "--", "-home", "/tmp", "--"]
+    args = args ++ ["-noshell", "-boot", boot, "-eval", String.replace(check, "\n", " ")]
+
+    device = simulator()
+    cmd!("xcrun", ["simctl", "bootstatus", device, "-b"])
+    env = [{"SIMCTL_CHILD_BINDIR", "/nonexistent"}]
+    out = cmd!("xcrun", ["simctl", "spawn", device, bin | args], env: env)
+    if not String.contains?(out, ~s({booted,"#{ctx.major}"})), do: fail("ERTS did not boot in the simulator:\n#{out}")
+    log("OTP #{ctx.major} boots in the simulator")
+  end
+
+  defp simulator do
+    json = cmd!("xcrun", ~w(simctl list devices available -j), stderr_to_stdout: false)
+    devices = for {runtime, ds} <- JSON.decode!(json)["devices"], runtime =~ "iOS", d <- ds, do: d["udid"]
+    List.last(devices) || fail("Xcode has no iOS simulator")
   end
 
   # ---------------------------------------------------------------------------------------------
@@ -227,13 +296,13 @@ defmodule Ios do
     |> Enum.uniq_by(&Path.basename/1)
   end
 
-  defp check_host_otp! do
-    want = @otp |> String.split(".") |> hd()
+  defp check_host_otp!(ctx) do
+    want = ctx.major
     have = System.otp_release()
 
     if have != want,
       do:
-        fail("building ERTS #{@otp} needs a host Erlang/OTP #{want} on PATH, found #{have} (run through `mise exec --`)")
+        fail("building ERTS #{ctx.otp.vsn} needs a host Erlang/OTP #{want} on PATH, found #{have} (run through `mise exec --`)")
   end
 
   defp erts_vsn(otp) do
@@ -255,14 +324,17 @@ defmodule Ios do
   # Paths
 
   defp ios(ctx), do: Path.join(ctx.build, "ios")
-  defp framework(ctx), do: Path.join(ios(ctx), "liberlang.xcframework")
-  defp slice_lib(ctx, s), do: Path.join([ios(ctx), "slices", s.id, "liberlang.a"])
+  defp runtime(ctx), do: Path.join(ios(ctx), "otp#{ctx.major}")
+  defp framework(ctx), do: Path.join(runtime(ctx), "liberlang.xcframework")
+  defp runtime_json(ctx), do: Path.join(runtime(ctx), "runtime.json")
+  defp erts_step(ctx, s), do: :"ios_erts_#{ctx.major}_#{s.id}"
+  defp slice_lib(ctx, s), do: Path.join([ios(ctx), "slices", "otp#{ctx.major}", s.id, "liberlang.a"])
   defp openssl(ctx, s), do: Path.join(ios(ctx), "openssl-#{s.id}")
   defp libcrypto(ctx, s), do: Path.join(openssl(ctx, s), "lib/libcrypto.a")
   defp log_file(ctx, name), do: Path.join(ios(ctx), "#{name}.log")
   defp downloads(ctx), do: Path.join(ctx.build, "downloads")
   defp download_path(ctx, url), do: Path.join(downloads(ctx), Path.basename(url))
-  defp otp_url, do: "https://github.com/erlang/otp/releases/download/OTP-#{@otp}/otp_src_#{@otp}.tar.gz"
+  defp otp_url(ctx), do: "https://github.com/erlang/otp/releases/download/OTP-#{ctx.otp.vsn}/otp_src_#{ctx.otp.vsn}.tar.gz"
 
   defp openssl_url,
     do: "https://github.com/openssl/openssl/releases/download/openssl-#{@openssl}/openssl-#{@openssl}.tar.gz"
