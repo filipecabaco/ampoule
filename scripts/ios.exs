@@ -28,7 +28,8 @@
 # erts-ios.patch: OTP 27 and 28 compile their static crypto NIF without what configure found
 # (@SSL_FLAGS@, @DEFS@), which the shared one gets through CFLAGS. Without HAVE_OPENSSL_CRYPTO_MEMCMP,
 # crypto:hash_equals/2 answers notsup, and every TLS record then fails to decode
-# ("malformed_handshake_data"). The others are scripts/engine.exs's.
+# ("malformed_handshake_data"). zlib-ios.patch: OTP 27's zlib takes iOS for classic
+# Mac OS, as later zlibs do not. The others are scripts/engine.exs's.
 #
 # Needs macOS with Xcode, and a host Erlang/OTP of the same major on PATH (`mise install`).
 
@@ -44,7 +45,7 @@ defmodule Ios do
     "27" => %{
       vsn: "27.3.4.21",
       sha256: "4bb23047fde3ee05acf6c3285e71aca8a601d01f970a51cc09d92b216423e989",
-      patches: ~w(erts-ios ycf-cross hostname-domain)
+      patches: ~w(erts-ios ycf-cross hostname-domain zlib-ios)
     },
     "28" => %{
       vsn: "28.5.0.9",
