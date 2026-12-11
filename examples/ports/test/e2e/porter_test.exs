@@ -35,14 +35,13 @@ defmodule Porter.E2ETest do
   test "when the port program dies, the supervisor starts it again", %{bin: bin} do
     code = """
     {:ok, _} = Application.ensure_all_started(:porter)
+    server = Process.whereis(Porter.Upcase)
     before = Porter.Upcase.os_pid()
     {_, 0} = System.cmd("kill", [Integer.to_string(before)])
+    # Not by calling it: the one that is stopping would exit the caller too.
     wait = fn wait ->
       Process.sleep(50)
-      case Process.whereis(Porter.Upcase) do
-        pid when is_pid(pid) -> if Porter.Upcase.os_pid() != before, do: :ok, else: wait.(wait)
-        nil -> wait.(wait)
-      end
+      if Process.whereis(Porter.Upcase) in [nil, server], do: wait.(wait)
     end
     wait.(wait)
     IO.puts("restarted: \#{Porter.Upcase.os_pid() != before}")
