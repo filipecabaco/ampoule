@@ -62,7 +62,9 @@ defmodule Features.SandboxTest do
     # An unset variable is an error; AMPOULE_MOUNTS replaces the packed mounts.
     assert {out, status} = run("cli", ["data"], [{"FEATURES_DATA", nil}])
     assert status != 0 and out =~ "FEATURES_DATA"
-    assert {out, 0} = run("cli", ["data"], [{"FEATURES_DATA", dir}, {"AMPOULE_MOUNTS", ""}])
+    # Through the shell, since Erlang leaves out a variable set to "".
+    cmd = ["-c", ~s(AMPOULE_MOUNTS= exec "$0" data), bin("cli")]
+    assert {out, 0} = System.cmd("/bin/sh", cmd, env: [{"FEATURES_DATA", dir}], stderr_to_stdout: true)
     assert out =~ "data: {:error,"
   end
 
