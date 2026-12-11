@@ -12,7 +12,7 @@ defmodule Features.MixProject do
       compilers: [:elixir_make] ++ Mix.compilers(),
       make_targets: ["all"],
       make_clean: ["clean"],
-      elixirc_paths: if(Mix.env() == :test, do: ["lib", "../../examples/_shared"], else: ["lib"]),
+      elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       deps: [{:elixir_make, "~> 0.9", runtime: false}],
       # Two, for `ampoule release --name`.
       default_release: :features,

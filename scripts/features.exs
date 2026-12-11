@@ -152,11 +152,18 @@ defmodule Features do
     end
   end
 
+  # The same code and the same dependencies on every version: --check-locked refuses a toolchain that
+  # would resolve others.
   defp suite(dir, env) do
     step(Path.relative_to(dir, @root))
     formatter = Path.join(@root, "test/feature_results.exs")
+    shared = File.read!(Path.join(@root, "examples/_shared/packed_app.ex"))
+
+    if File.read!(Path.join(dir, "test/support/packed_app.ex")) != shared,
+      do: fail("#{dir}/test/support/packed_app.ex differs from examples/_shared/packed_app.ex")
+
     args = ["-r", formatter, "-S", "mix", "test", "--formatter", "FeatureResults", "--formatter", "ExUnit.CLIFormatter"]
-    sh("mix", ["deps.get"], dir, env) and sh("elixir", args, dir, env)
+    sh("mix", ["deps.get", "--check-locked"], dir, env) and sh("elixir", args, dir, env)
   end
 
   # ---------------------------------------------------------------------------------------------
