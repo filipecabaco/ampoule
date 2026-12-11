@@ -1,10 +1,15 @@
-# Builds the engine (ERTS for wasm, and the kit NIFs are linked against) and uploads it as the
-# `engine` artifact. The engine is the same wasm for every platform, so it is built once, on Linux,
-# and reused from the cache until its inputs change.
+# Builds the engine (ERTS for wasm, and the kit NIFs are linked against) for one OTP major and
+# uploads it as the `engine-otp<major>` artifact. The engine is the same wasm for every platform,
+# so it is built once, on Linux, and reused from the cache until its inputs change.
 name: engine
 
 on:
   workflow_call:
+    inputs:
+      otp:
+        description: The OTP major, one of scripts/engine.exs's @otps
+        type: string
+        default: "28"
 
 permissions:
   contents: read
@@ -12,6 +17,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    env:
+      # The host OTP that builds it: the same major as the engine.
+      HOST_OTP: ${{ fromJSON('{"27":"27.3.4.21","28":"28.5.0.9","29":"29.2"}')[inputs.otp] }}
     steps:
       - uses: actions/checkout@v7
 
@@ -19,20 +27,24 @@ jobs:
         id: cache
         with:
           path: build/engine
-          key: engine-${{ hashFiles('scripts/engine.exs', 'engine/**') }}
+          key: engine-otp${{ inputs.otp }}-${{ hashFiles('scripts/engine.exs', 'engine/**') }}
 
       - uses: erlef/setup-beam@v1.24.1
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          otp-version: "28.5.0.9"
+          otp-version: ${{ env.HOST_OTP }}
           elixir-version: "1.20.5"
+          version-type: strict
 
+      # A major other than the default one is built in build/engine-<major>.
       - name: Build the engine
         if: steps.cache.outputs.cache-hit != 'true'
-        run: elixir scripts/engine.exs
+        run: |
+          elixir scripts/engine.exs --otp ${{ inputs.otp }}
+          [ -d build/engine ] || mv build/engine-${{ inputs.otp }} build/engine
 
       - uses: actions/upload-artifact@v7
         with:
-          name: engine
+          name: engine-otp${{ inputs.otp }}
           path: build/engine
           if-no-files-found: error

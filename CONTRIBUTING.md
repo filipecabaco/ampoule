@@ -85,6 +85,7 @@ changing a patch, pack with `AMPOULE_NO_CACHE=1` too.
 | `cargo test` | the runtime's pure logic: paths and mounts, network policy, config, `.beam` stripping, the payload format |
 | `scripts/smoke.exs` | packs `test/fixture` (a C NIF) and checks the binary from inside (filesystem, `/proc`, NIF, TCP, TLS) and outside (RSS falling after a memory spike, serving, SIGTERM) |
 | `scripts/examples.exs` | each example's `test/e2e` suite against its packed binary |
+| `scripts/features.exs` | every feature, each 👍 or 👎: runs the smoke test, `test/features` and the examples, with the Erlang/OTP and Elixir on `PATH` |
 | `scripts/realtime.exs` | Realtime's own e2e suite against a packed Realtime (`test/realtime/ampoule.toml`); run by hand |
 
 CI (`.github/workflows/ci.yml`) builds the engine once (`engine.yml`, cached until its inputs
@@ -93,6 +94,16 @@ change), then on Linux and macOS:
 - `test`: lint, unit tests, the release build and the smoke test.
 - `examples`: each example's end-to-end suite as its own job, against the binary `test` built.
   `phoenix_ecto` runs on Linux only, where a Postgres service container is available.
+
+- `features`: every feature on every Erlang/OTP major (27, 28, 29) and Elixir the matrix in `ci.yml`
+  lists, with one table of the results in the run's summary.
+
+A feature is a row of `@features` in `scripts/features.exs`, and passes when every test tagged with
+it (`@tag feature: "mounts"`) does. One with no test fails, so a new feature needs both a row and a
+test: in `test/features`, or in the example that shows it.
+
+The engine builds on each OTP major in `@otps` in `scripts/engine.exs` (`--otp 29`, with a host
+Erlang/OTP of that major); releases ship the default one.
 
 ## Releasing
 
@@ -119,6 +130,7 @@ publishes a GitHub release with:
 | `scripts/` | `engine.exs`, `ios.exs`, `smoke.exs`, `examples.exs`, `realtime.exs`; `logo.exs` and `og.exs` for the brand assets |
 | `examples/` | example apps with end-to-end suites |
 | `site/` | the GitHub Pages site; `site/og.png` is rendered from `assets/og.html` by `scripts/og.exs` (rename it on a redesign: platforms cache it by URL) |
+| `test/features/` | the app `features.exs` packs, and its tests |
 | `test/fixture/` | the app `smoke.exs` packs |
 | `test/realtime/` | the config `realtime.exs` packs Realtime with |
 | `build/` | everything generated (not checked in) |

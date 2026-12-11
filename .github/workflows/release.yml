@@ -35,7 +35,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine
+          name: engine-otp28
           path: build/engine
 
       # `ampoule pack --target ios` reads it from ios/ next to the binary.

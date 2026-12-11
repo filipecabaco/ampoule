@@ -4,6 +4,8 @@ defmodule Roster.E2ETest do
   # 9100 through --rewrite-connect, the way two machines would each have their own 9100.
   use ExUnit.Case, async: false
 
+  @moduletag feature: "cluster"
+
   @a :"a@127.0.0.1"
   @b :"b@127.0.0.1"
 
@@ -65,6 +67,7 @@ defmodule Roster.E2ETest do
     assert out =~ ~s(:"a@127.0.0.1")
   end
 
+  @tag feature: "rpc-remote"
   test "rpc runs where the node is, with its environment", %{bin: bin, a: a, env: env} do
     {out, 0} =
       rpc(bin, @a, a, ~s|IO.inspect({node(), System.get_env("RELEASE_NODE"), System.get_env("RELEASE_COOKIE")})|, env)
@@ -89,6 +92,7 @@ defmodule Roster.E2ETest do
     end
   end
 
+  @tag feature: "rpc-remote"
   test "the cookie comes from a file as well, and a wrong one is refused", %{bin: bin, a: a, cookie: cookie} do
     file = Path.join(System.tmp_dir!(), "roster-cookie-#{System.unique_integer([:positive])}")
     File.write!(file, cookie <> "\n")
@@ -106,6 +110,7 @@ defmodule Roster.E2ETest do
     refute out =~ cookie
   end
 
+  @tag feature: "rpc-remote"
   test "remote opens a shell on a running node", %{bin: bin, env: env} do
     # A node of its own: a remote shell whose input ends stops the node it is attached to, as
     # with a native release (so `stop` below finds it gone, and `kill` says so).

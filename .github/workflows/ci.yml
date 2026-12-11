@@ -19,6 +19,16 @@ jobs:
   engine:
     uses: ./.github/workflows/engine.yml
 
+  # The other OTP majors ampoule is tested on: see `compat`.
+  engine-otp:
+    strategy:
+      fail-fast: false
+      matrix:
+        otp: ["27", "29"]
+    uses: ./.github/workflows/engine.yml
+    with:
+      otp: ${{ matrix.otp }}
+
   lint:
     needs: engine
     strategy:
@@ -31,7 +41,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine
+          name: engine-otp28
           path: build/engine
 
       - uses: dtolnay/rust-toolchain@v1
@@ -64,7 +74,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine
+          name: engine-otp28
           path: build/engine
 
       - uses: dtolnay/rust-toolchain@v1
@@ -86,9 +96,6 @@ jobs:
         working-directory: runner
         run: cargo test
 
-  # ampoule and the lean runtime (no Cranelift), with the `ci` profile: `release` without its LTO.
-  # The lean runtime goes next to ampoule, as in a release, so the smoke test and every example
-  # pack on it.
   build:
     needs: engine
     strategy:
@@ -97,36 +104,10 @@ jobs:
         include:
           - { os: ubuntu-24.04, target: x86_64-linux }
           - { os: macos-15, target: aarch64-darwin }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: engine
-          path: build/engine
-
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: "1.99.0"
-
-      - uses: Swatinem/rust-cache@v2.9.2
-        with:
-          workspaces: runner
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build
-        working-directory: runner
-        run: |
-          cargo build --profile ci
-          cargo build --profile ci --no-default-features --target-dir target/lean
-          cp target/lean/ci/ampoule target/ci/ampoule-${{ matrix.target }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ampoule-${{ matrix.os }}
-          path: runner/target/ci/ampoule*
-          if-no-files-found: error
+    uses: ./.github/workflows/build.yml
+    with:
+      os: ${{ matrix.os }}
+      target: ${{ matrix.target }}
 
   # test/fixture packed and checked, against the binary the build job made.
   smoke:
@@ -141,12 +122,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine
+          name: engine-otp28
           path: build/engine
 
       - uses: actions/download-artifact@v8
         with:
-          name: ampoule-${{ matrix.os }}
+          name: ampoule-otp28-${{ matrix.os }}
           path: runner/target/release
 
       - name: Make the binaries executable
@@ -201,12 +182,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: engine
+          name: engine-otp28
           path: build/engine
 
       - uses: actions/download-artifact@v8
         with:
-          name: ampoule-${{ matrix.os }}
+          name: ampoule-otp28-${{ matrix.os }}
           path: runner/target/release
 
       - name: Make the binaries executable
@@ -232,3 +213,117 @@ jobs:
 
       - name: End-to-end suite
         run: elixir scripts/examples.exs ${{ matrix.examples }}
+
+  build-otp:
+    needs: engine-otp
+    # One OTP's engine failing does not stop the other's.
+    if: ${{ !cancelled() && needs.engine-otp.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        otp: ["27", "29"]
+    uses: ./.github/workflows/build.yml
+    with:
+      otp: ${{ matrix.otp }}
+      os: ubuntu-24.04
+      target: x86_64-linux
+
+  # Every feature (scripts/features.exs) on every Erlang/OTP and Elixir: each OTP major's oldest
+  # release with the oldest Elixir that runs on it, and its newest with every Elixir. The engine is
+  # the same wasm on every platform, so macOS runs one of them. A major whose build failed fails
+  # here too, without hiding the others' results.
+  compat:
+    needs: [build, build-otp]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, engine: "27", otp: "27.0", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, engine: "27", otp: "27.3.4.21", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, engine: "27", otp: "27.3.4.21", elixir: "1.19.7" }
+          - { os: ubuntu-24.04, engine: "27", otp: "27.3.4.21", elixir: "1.20.5" }
+          - { os: ubuntu-24.04, engine: "28", otp: "28.0", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, engine: "28", otp: "28.5.0.10", elixir: "1.18.4" }
+          - { os: ubuntu-24.04, engine: "28", otp: "28.5.0.10", elixir: "1.19.7" }
+          - { os: ubuntu-24.04, engine: "28", otp: "28.5.0.10", elixir: "1.20.5" }
+          - { os: ubuntu-24.04, engine: "29", otp: "29.0", elixir: "1.20.5" }
+          - { os: ubuntu-24.04, engine: "29", otp: "29.2", elixir: "1.20.5" }
+          - { os: macos-15, engine: "28", otp: "28.5.0.9", elixir: "1.20.5" }
+    name: features (OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    services:
+      # macOS runners cannot run service containers.
+      postgres:
+        image: ${{ matrix.os == 'ubuntu-24.04' && 'postgres:17' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      E2E_DATABASE_URL: ecto://postgres:postgres@127.0.0.1:5432
+      RUN: otp${{ matrix.otp }}-elixir${{ matrix.elixir }}-${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine-otp${{ matrix.engine }}
+          path: build/engine
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ampoule-otp${{ matrix.engine }}-${{ matrix.os }}
+          path: runner/target/release
+
+      - name: Make the binaries executable
+        run: chmod +x runner/target/release/ampoule*
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.99.0"
+          targets: wasm32-wasip1-threads
+
+      - uses: erlef/setup-beam@v1.24.1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+          version-type: strict
+
+      - name: Fetch wasi-sdk (to build NIFs at pack time)
+        run: elixir scripts/engine.exs sdk
+
+      - name: Check every feature
+        run: >-
+          elixir scripts/features.exs run
+          --label "OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }}${{ matrix.os == 'macos-15' && ', macOS' || '' }}"
+          --out "features/$RUN.json"
+          ${{ matrix.os == 'macos-15' && '--skip phoenix-ecto' || '' }}
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: features-${{ env.RUN }}
+          path: features
+
+  # One table of them all, in the run's summary.
+  features-report:
+    needs: compat
+    if: ${{ !cancelled() && needs.compat.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: features-*
+          path: features
+
+      - uses: erlef/setup-beam@v1.24.1
+        with:
+          otp-version: "28.5.0.9"
+          elixir-version: "1.20.5"
+
+      - name: Report
+        run: elixir scripts/features.exs report features
