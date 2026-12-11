@@ -42,12 +42,14 @@ defmodule Engine do
     "x86_64-linux" => "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
   }
   # The OTP majors an engine can be built from, and the patches each needs. The SHA-256 is the one
-  # OTP publishes in its release's SHA256.txt. OTP 29 has crypto-static.patch's fix already.
+  # OTP publishes in its release's SHA256.txt. OTP 29 has crypto-static.patch's fix
+  # already. ycf-cross.patch skips OTP 27's wasm build of yielding_c_fun, a build tool that needs
+  # setjmp there: the cross build runs the host's copy.
   @otps %{
     "27" => %{
       vsn: "27.3.4.21",
       sha256: "4bb23047fde3ee05acf6c3285e71aca8a601d01f970a51cc09d92b216423e989",
-      patches: ~w(erts-wasi crypto-static)
+      patches: ~w(erts-wasi crypto-static ycf-cross)
     },
     "28" => %{
       vsn: "28.5.0.9",
