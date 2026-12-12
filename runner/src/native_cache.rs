@@ -70,10 +70,13 @@ impl Setting {
 /// Where engines are kept: the setting's directory, or for `Auto`, `AMPOULE_NATIVE_CACHE`, systemd's
 /// `CACHE_DIRECTORY` (a service with `CacheDirectory=`), `$XDG_CACHE_HOME/ampoule/native` or
 /// `~/.cache/ampoule/native`. None for `Off`, with `AMPOULE_NO_CACHE` set (to anything but `0`), or
-/// when one of `writable`, the host paths the app can write, contains it. None as well under
-/// macOS's hardened runtime (see `hardened_runtime`), saying so only when a directory was asked for.
+/// when one of `writable`, the host paths the app can write, contains it (an app could change the
+/// engine after it was checked). None as well under macOS's hardened runtime (see
+/// `hardened_runtime`). Either refusal is said on stderr only when a directory was asked for
+/// (`asked`): with `Auto` and no `AMPOULE_NATIVE_CACHE`, the engine is loaded in memory quietly.
 pub fn dir(setting: &Setting, writable: &[&Path]) -> Option<PathBuf> {
     let env = |name: &str| std::env::var_os(name);
+    let asked = asked(setting, env);
     let dir = match setting {
         Setting::Off => return None,
         _ if env("AMPOULE_NO_CACHE").is_some_and(|v| !v.is_empty() && v != "0") => return None,
@@ -81,7 +84,7 @@ pub fn dir(setting: &Setting, writable: &[&Path]) -> Option<PathBuf> {
         Setting::Auto => dir_from(env)?,
     };
     if hardened_runtime() {
-        if *setting != Setting::Auto || env("AMPOULE_NATIVE_CACHE").is_some_and(|v| !v.is_empty()) {
+        if asked {
             eprintln!(
                 "ampoule: not using the engine cache in {}: macOS's hardened runtime does not run code mapped from a file; loading the engine in memory",
                 dir.display()
@@ -90,10 +93,22 @@ pub fn dir(setting: &Setting, writable: &[&Path]) -> Option<PathBuf> {
         return None;
     }
     if let Some(w) = exposed(&dir, writable) {
-        eprintln!("ampoule: not using the engine cache in {}: the app can write to it through {}; loading the engine in memory", dir.display(), w.display());
+        if asked {
+            eprintln!(
+                "ampoule: not using the engine cache in {}: the app can write to it through {}; loading the engine in memory",
+                dir.display(),
+                w.display()
+            );
+        }
         return None;
     }
     Some(dir)
+}
+
+/// Whether a cache directory was asked for: a `Dir` setting, or `AMPOULE_NATIVE_CACHE` set. Only
+/// then is not using one worth saying; `Auto` falling back to memory is no news.
+fn asked(setting: &Setting, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    matches!(setting, Setting::Dir(_)) || var("AMPOULE_NATIVE_CACHE").is_some_and(|v| !v.is_empty())
 }
 
 /// Whether this process runs under macOS's hardened runtime, as a Developer ID signed and notarized
@@ -367,6 +382,15 @@ mod tests {
         assert_eq!(dir(&Setting::Dir(PathBuf::from("/shared/engines")), &[]), Some(PathBuf::from("/shared/engines")));
         // A directory the app can write is never used, whoever chose it.
         assert_eq!(dir(&Setting::Dir(PathBuf::from("/data/engines")), &[Path::new("/data")]), None);
+    }
+
+    #[test]
+    fn only_an_explicit_directory_is_asked_for() {
+        let var = |set: Option<&'static str>| move |name: &str| set.filter(|_| name == "AMPOULE_NATIVE_CACHE").map(OsString::from);
+        assert!(!asked(&Setting::Auto, var(None)));
+        assert!(!asked(&Setting::Auto, var(Some(""))));
+        assert!(asked(&Setting::Auto, var(Some("/a"))));
+        assert!(asked(&Setting::Dir(PathBuf::from("/a")), var(None)));
     }
 
     #[test]

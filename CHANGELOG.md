@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- An app that can write to the engine cache through its own mounts (one that mounts `$PWD`
+  read-write, run from the home folder, say) still loads the engine in memory, but no longer says
+  so at every start unless a cache directory was asked for (`native_cache`, `--native-cache` or
+  `AMPOULE_NATIVE_CACHE`), as under macOS's hardened runtime.
+
 ## [0.1.18] - 2026-12-11
 
 ### Added

@@ -131,4 +131,7 @@ The app chooses when it is packed, with `native_cache` in `ampoule.toml`; `--nat
 Never mount the cache directory, or a directory containing it, read-write into an app (`--mount`):
 the app could change the engine file after it was checked, and another VM mapping it would run
 that change as native code, outside wasm. A VM whose own read-write mounts (or `--tmp`) contain
-the cache directory does not use it, and says so.
+the cache directory does not use it and loads the engine in memory. It says so on stderr only when
+a directory was asked for (`native_cache` or `--native-cache` set to one, or `AMPOULE_NATIVE_CACHE`
+set): an app run with `auto` from a folder it mounts read-write, such as the home folder, starts
+quietly.
