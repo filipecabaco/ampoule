@@ -1,0 +1,32 @@
+--- a/erts/emulator/nifs/common/prim_tty_nif.c
++++ b/erts/emulator/nifs/common/prim_tty_nif.c
+@@ -62,2 +62,9 @@
+ #endif
++#if defined(__wasi__)
++/* ampoule: tcgetattr/tcsetattr reach the app's own terminal through the runtime, and a
++ * built-in xterm description stands in for ncurses (ampoule-os: compat/termios.h, aos_term.h). */
++#  include <termios.h>
++#  include <aos_term.h>
++#  define HAVE_TERMCAP 1
++#endif
+ #ifndef __WIN32__
+--- a/erts/emulator/sys/unix/sys.c
++++ b/erts/emulator/sys/unix/sys.c
+@@ -1168,6 +1168,17 @@
+                 break_requested();
+                 break;
+             default:
++#if defined(__wasi__)
++                /* ampoule: the runtime delivers SIGWINCH and SIGCONT here. A handler of their own
++                 * (OTP 27's prim_tty sets one) runs as a native build would run it on the signal. */
++                if (sb.signum == SIGWINCH || sb.signum == SIGCONT) {
++                    SIGFUNC handler = aos_sig_handler ? aos_sig_handler(sb.signum) : SIG_DFL;
++                    if (handler != SIG_DFL && handler != SIG_IGN && handler != generic_signal_handler) {
++                        handler(sb.signum);
++                        break;
++                    }
++                }
++#endif
+                 if ((signal = signum_to_signalterm(sb.signum)) == am_error) {
+                     erts_exit(ERTS_ABORT_EXIT,
+                             "signal-dispatcher thread received unknown "

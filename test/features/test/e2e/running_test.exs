@@ -164,4 +164,54 @@ defmodule Features.RunningTest do
     # Not on one, it does not.
     assert eval!("bare", code) =~ "enotsup"
   end
+
+  @tag feature: "terminal-raw"
+  test "on a terminal, raw mode takes it over, resizes arrive, and it is put back at exit" do
+    # OTP 27's prim_tty takes SIGWINCH itself, so only 28 and later can watch for it here.
+    code = ~S"""
+    :ok = :shell.start_interactive({:noshell, :raw})
+
+    if :erlang.system_info(:otp_release) >= ~c"28" do
+      defmodule Winch do
+        @behaviour :gen_event
+        def init(pid), do: {:ok, pid}
+        def handle_event(:sigwinch, pid), do: (send(pid, :winch); {:ok, pid})
+        def handle_event(_, pid), do: {:ok, pid}
+        def handle_call(_, pid), do: {:ok, :ok, pid}
+      end
+
+      :gen_event.add_sup_handler(:erl_signal_server, Winch, self())
+    end
+
+    IO.write("raw\r\n")
+    receive do
+      :winch -> IO.write("winch #{elem(:io.columns(), 1)}\r\n")
+    after
+      5_000 -> IO.write("no winch\r\n")
+    end
+    """
+
+    modes = ~s[$(stty -a | grep -o -E -- '-?icanon|-?echo ' | tr '\n' ' ')]
+
+    # The app runs alongside so the shell can look at the terminal meanwhile; a non-interactive
+    # shell gives such a job /dev/null for stdin unless told otherwise (fd 3: the terminal itself,
+    # as macOS cannot poll /dev/tty).
+    command =
+      "export TERM=xterm-256color; exec 3<&0; stty cols 80 rows 24; echo before #{modes}; " <>
+        "'#{bin("bare")}' eval '#{code}' <&3 & " <>
+        "sleep 3; echo during #{modes}; stty cols 91 rows 20; wait; echo after #{modes}"
+
+    script =
+      case :os.type() do
+        {:unix, :darwin} -> ~s(exec script -q /dev/null /bin/sh -c "$0" < /dev/null)
+        _ -> ~s(exec script -qec "$0" /dev/null < /dev/null)
+      end
+
+    {out, _} = System.cmd("/bin/sh", ["-c", script, command], stderr_to_stdout: true)
+    assert out =~ ~r/before icanon echo/, out
+    assert out =~ "raw", out
+    assert out =~ ~r/during -icanon -echo/, out
+    if System.otp_release() >= "28", do: assert(out =~ "winch 91", out)
+    assert out =~ ~r/after icanon echo/, out
+  end
 end

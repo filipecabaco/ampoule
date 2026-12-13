@@ -36,6 +36,7 @@ mod signals;
 mod spawn;
 mod threads;
 mod toolchain;
+mod tty;
 mod unix;
 mod vfs;
 mod vmargs;
@@ -1389,6 +1390,7 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     ifaddrs::add(&mut linker)?;
     spawn::add(&mut linker)?;
     wasi::add_ampoule_os(&mut linker)?;
+    tty::add(&mut linker)?;
     mem::add(&mut linker)?;
     threads::add(&mut linker)?;
     let store = Store::new(&engine, Ctx { k: kernel.clone() });

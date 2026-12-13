@@ -30,7 +30,7 @@ Elixir on `PATH`, set those two variables, and run the commands in parentheses.
 | `sources` | downloads OTP and OpenSSL |
 | `openssl` | OpenSSL for wasm (`build/openssl`) |
 | `aos` | `libaos.a` from `engine/ampoule-os` |
-| `erts` | ERTS from a fresh OTP tree with `engine/patches/erts-wasi.patch` applied |
+| `erts` | ERTS from a fresh OTP tree with `engine/patches` applied (the list for each OTP major is in `engine.exs`) |
 | `kit` | `build/engines/otp<major>`: `beam.wasm`, `erts_vsn`, `crypto.beam` and `kit/` |
 
 ERTS is always built from a fresh tree. OTP's Makefiles do not track compiler flags, so objects left
@@ -128,6 +128,7 @@ publishes a GitHub release with:
 |---|---|
 | `runner/` | the `ampoule` crate |
 | `engine/patches/erts-wasi.patch` | changes to OTP's ERTS for WASI |
+| `engine/patches/prim-tty-wasi.patch` | prim_tty's terminal support: termios through the runtime, and the built-in terminal description in `engine/ampoule-os/src/term.c` |
 | `engine/ampoule-os/` | the C support library and headers linked into ERTS and NIFs |
 | `scripts/` | `engine.exs`, `ios.exs`, `smoke.exs`, `examples.exs`, `realtime.exs`; `logo.exs` and `og.exs` for the brand assets |
 | `examples/` | example apps with end-to-end suites |
@@ -164,6 +165,7 @@ publishes a GitHub release with:
 | `fds.rs` | creating host fds close-on-exec, and the lock `fork` takes on macOS |
 | `idle.rs` | the `start` supervisor: `--idle-stop` and `--restart` |
 | `signals.rs` | host signals forwarded to ERTS |
+| `tty.rs` | `tcgetattr`/`tcsetattr` on the app's own terminal, and putting it back at exit |
 | `native_cache.rs` | the engine decompressed once and mapped from a file |
 | `vmargs.rs` | `-args_file` (a release's `vm.args`), applied as erlexec applies it |
 | `policy.rs` | the network policy, and the allowed programs |

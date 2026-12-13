@@ -401,3 +401,17 @@ char *if_indextoname(unsigned int index, char *name)
     }
     return name;
 }
+
+/* The handlers sigaction sets (ampoule_os.h), by signal number. */
+static void (*aos_handlers[65])(int);
+
+void aos_sig_set_handler(int sig, void (*handler)(int))
+{
+    if (sig > 0 && sig < 65)
+        __atomic_store_n(&aos_handlers[sig], handler, __ATOMIC_RELEASE);
+}
+
+void (*aos_sig_handler(int sig))(int)
+{
+    return sig > 0 && sig < 65 ? __atomic_load_n(&aos_handlers[sig], __ATOMIC_ACQUIRE) : 0;
+}

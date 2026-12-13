@@ -42,6 +42,7 @@ defmodule Features do
     {"vm-flags", "VM flags, `--schedulers`"},
     {"mode", "Embedded and interactive code loading"},
     {"terminal", "Terminal size and colours"},
+    {"terminal-raw", "Raw terminal mode (TUIs), resizes, terminal restored"},
     {"filesystem", "Filesystem sandbox"},
     {"tmp", "Private `/tmp`, `--tmp`"},
     {"mounts", "`--mount`, `[[mounts]]`"},

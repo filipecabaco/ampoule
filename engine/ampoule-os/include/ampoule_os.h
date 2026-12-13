@@ -409,7 +409,9 @@ static inline void aos_tzset(void) {}
 static inline int aos_getrusage(int who, struct rusage *r) { __builtin_memset(r, 0, sizeof(*r)); return getrusage(who, r); }
 static inline int aos_setrlimit(int res, const struct rlimit *r) { (void)res; (void)r; return 0; }
 
-/* Signals: the emulated signal() delivers only raise(); masks and handlers are no-ops. */
+/* Signals: the emulated signal() delivers only raise(); masks are no-ops. Handlers are only
+ * recorded: ERTS's signal dispatcher runs the one set for SIGWINCH or SIGCONT when the runtime
+ * delivers that signal (prim-tty-wasi.patch). */
 #ifndef SIG_BLOCK
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
@@ -429,9 +431,14 @@ struct aos_sigaction {
     sigset_t sa_mask;
     int sa_flags;
 };
+/* In libaos, which programs ERTS builds besides the emulator (erl_child_setup) do not link:
+ * weak, and only reached for the two signals the dispatcher runs handlers for. */
+__attribute__((weak)) void (*aos_sig_handler(int sig))(int);
+__attribute__((weak)) void aos_sig_set_handler(int sig, void (*handler)(int));
 static inline int aos_sigaction(int sig, const struct aos_sigaction *act, struct aos_sigaction *old) {
-    (void)sig; (void)act;
-    if (old) { old->sa_handler = 0; old->sa_mask = 0; old->sa_flags = 0; }
+    int kept = (sig == SIGWINCH || sig == SIGCONT) && aos_sig_set_handler;
+    if (old) { old->sa_handler = kept ? aos_sig_handler(sig) : 0; old->sa_mask = 0; old->sa_flags = 0; }
+    if (act && kept) aos_sig_set_handler(sig, act->sa_handler);
     return 0;
 }
 static inline int aos_sigemptyset(sigset_t *s) { *s = 0; return 0; }

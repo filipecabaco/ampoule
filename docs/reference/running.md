@@ -86,11 +86,32 @@ and `-dist_listen` apply.
 |---|---|
 | SIGTERM, SIGINT (Ctrl-C) | `init:stop()`: applications stop in order, then the process exits 0. A second signal, or a VM still running after `--stop-timeout`, exits at once with 128 + the signal number. |
 | SIGQUIT | `erlang:halt()` |
+| SIGWINCH, SIGCONT | passed to the VM once the app has used its terminal (see below); they never stop it |
 
 Code running in wasm cannot receive signals, so the runtime catches them on a dedicated thread and
 writes them into ERTS's own signal-dispatcher pipe, where OTP's `erl_signal_server` handles them as
 it would on a native build. Anything that stops processes with SIGTERM (`docker stop`, systemd,
 Kubernetes) gets a clean shutdown.
+
+## Terminals
+
+When stdin and stdout are a terminal, the app can take it over as a native release does: OTP's
+raw mode (`:shell.start_interactive({:noshell, :raw})`, which TUI libraries such as Breeze and
+Termite use) reads each key as it is pressed, without echo or line editing, and resizing the window
+reaches `prim_tty` as SIGWINCH.
+
+- Only the binary's own stdin, stdout and stderr, and only when they are a terminal. On pipes, in
+  CI, or under `TERM=dumb`, raw mode fails with `{:error, :enotsup}` and input stays cooked, as
+  before.
+- The app can change the terminal's modes (echo, canonical input, signal keys, CR/NL translation,
+  `VMIN`/`VTIME` and the special characters), not its speed or anything else.
+- The binary puts the terminal back the way it found it however it ends: a return from `main`,
+  `System.halt/1`, a crash, SIGTERM, or Ctrl-C (raw mode keeps Ctrl-C a signal, which stops the VM
+  as above). Only SIGKILL leaves it as the app set it; `stty sane` then fixes it.
+- There is no terminfo database: every `TERM` but `dumb` and `unknown` gets a built-in description
+  of xterm, which current terminals (Terminal.app, iTerm2, Ghostty, WezTerm, kitty, Alacritty,
+  GNOME Terminal, tmux, screen) understand. A `TERM` that names 256 colours, or a `COLORTERM`,
+  gives it 256.
 
 ## Debugging
 

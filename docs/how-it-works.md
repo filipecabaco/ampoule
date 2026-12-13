@@ -49,6 +49,9 @@ with its own instance of the module, sharing the same memory and fd table.
 
 Code running in wasm cannot receive signals, so a dedicated host thread catches them and writes
 them into ERTS's signal-dispatcher pipe, where OTP's `erl_signal_server` handles them.
+`tcgetattr` and `tcsetattr` are runtime calls too, limited to the binary's own terminal, so an app
+can switch it to raw mode; the runtime restores it at exit (see
+[Terminals](reference/running.md#terminals)).
 
 [CONTRIBUTING.md](../CONTRIBUTING.md) maps the runtime's source files and explains how the engine
 is built.
