@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-13
+
 ### Added
 
 - Terminal UIs: on a terminal, OTP's raw mode works (`:shell.start_interactive({:noshell, :raw})`,
