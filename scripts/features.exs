@@ -87,6 +87,8 @@ defmodule Features do
 
     skip = Keyword.get_values(opts, :skip)
     for s <- skip, not List.keymember?(@features, s, 0), do: fail("unknown feature #{s}")
+    # Raw terminal mode needs OTP 28 or later: on 27 single keys don't arrive, natively too.
+    skip = if System.otp_release() < "28", do: Enum.uniq(["terminal-raw" | skip]), else: skip
     ampoule = Path.expand(Keyword.get(opts, :ampoule, Path.join(@root, "runner/target/release/ampoule")))
     File.exists?(ampoule) || fail("#{ampoule} not found")
     label = Keyword.get(opts, :label, "OTP #{System.otp_release()}, Elixir #{System.version()}")
