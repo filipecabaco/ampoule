@@ -10,7 +10,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Terminal UIs: on a terminal, OTP's raw mode works (`:shell.start_interactive({:noshell, :raw})`,
   used by Breeze and Termite). Keys arrive as they are pressed, window resizes reach the app
   (SIGWINCH), and the terminal is put back as it was however the binary ends, Ctrl-C included. On
-  pipes and under `TERM=dumb` nothing changes. See [Terminals](docs/reference/running.md#terminals).
+  pipes and under `TERM=dumb` nothing changes. Raw mode needs OTP 28 or later. See
+  [Terminals](docs/reference/running.md#terminals).
 
 ### Changed
 

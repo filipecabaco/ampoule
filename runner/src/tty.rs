@@ -227,6 +227,8 @@ fn set_host(raw: RawFd, action: OptionalActions, g: &Guest) -> R<()> {
 /// The modes terminals had before the guest first changed them, by device, in the order recorded.
 static SAVED: Mutex<Vec<(u64, RawFd, Termios)>> = Mutex::new(Vec::new());
 
+// st_rdev is i32 on macOS and u64 on Linux, so the cast is needed on one of them.
+#[allow(clippy::unnecessary_cast)]
 fn device(fd: RawFd) -> u64 {
     // SAFETY: as in `set_host`.
     rustix::fs::fstat(unsafe { BorrowedFd::borrow_raw(fd) }).map(|st| st.st_rdev as u64).unwrap_or(fd as u64)

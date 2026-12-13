@@ -46,7 +46,8 @@
 - OTP version: a release must be built with OTP 27, 28 or 29.
 - Terminals: the terminal description is built in (xterm's) rather than read from a terminfo
   database, and the app can set only the terminal's modes (see
-  [Terminals](reference/running.md#terminals)).
+  [Terminals](reference/running.md#terminals)). Raw mode, for TUIs, needs OTP 28 or later: on OTP 27
+  single keys don't arrive, natively too.
 - OTP's `socket` and `net` modules are not in the engine; `gen_tcp`, `gen_udp` and `inet` are.
 - Precompressed static files: packing drops `.gz` and `.br` files, along with sources, docs, `.map`
   files, host libraries and shell scripts outside `priv/`. `Plug.Static` falls back to the

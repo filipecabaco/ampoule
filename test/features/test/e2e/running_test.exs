@@ -166,6 +166,8 @@ defmodule Features.RunningTest do
   end
 
   @tag feature: "terminal-raw"
+  # On OTP 27 raw mode doesn't take keys, natively too, and its user_drv can stop on start.
+  if System.otp_release() < "28", do: @tag(skip: "raw terminal mode needs OTP 28 or later")
   test "on a terminal, raw mode takes it over, resizes arrive, and it is put back at exit" do
     # OTP 27's prim_tty takes SIGWINCH itself, so only 28 and later can watch for it here.
     code = ~S"""
