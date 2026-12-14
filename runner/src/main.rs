@@ -777,7 +777,7 @@ fn app_main(app: App, args: &[String]) -> Result<()> {
 fn apply_packed_paths(m: &Manifest, o: &mut RunOpts, host_home: &str) -> Result<()> {
     if !o.mounts_given {
         for mount in &m.mounts {
-            o.mounts.push(packed_mount(mount, host_home, |k| std::env::var(k).ok()).context("[[mounts]] in ampoule.toml")?);
+            o.mounts.push(packed_mount(mount, host_home, host_var).context("[[mounts]] in ampoule.toml")?);
         }
     }
     if m.home.as_deref().map(config::parse_home).transpose()?.unwrap_or(false) {
@@ -787,6 +787,17 @@ fn apply_packed_paths(m: &Manifest, o: &mut RunOpts, host_home: &str) -> Result<
         o.home = Some(host_home.to_string());
     }
     Ok(())
+}
+
+/// A variable where the binary runs. PWD falls back to the directory it was started in: a shell
+/// sets PWD, but an app that starts the binary itself (an editor, an agent host) often doesn't.
+fn host_var(k: &str) -> Option<String> {
+    std::env::var(k).ok().or_else(|| if k == "PWD" { started_in() } else { None })
+}
+
+/// The directory the binary was started in, as a UTF-8 path, if it has one.
+fn started_in() -> Option<String> {
+    std::env::current_dir().ok()?.into_os_string().into_string().ok()
 }
 
 /// One packed mount as (host, guest, read-only), its paths expanded; with `create`, a missing host
@@ -1361,6 +1372,12 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     }
     // vars_os: std::env::vars() panics on a variable that is not UTF-8; such variables are skipped.
     env.extend(std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).filter(|(k, _)| !reserved(k)));
+    // The app is told where it was started, as `$PWD` in [[mounts]] was, even when nothing set PWD.
+    if !env.contains_key("PWD") {
+        if let Some(dir) = started_in() {
+            env.insert("PWD".into(), dir);
+        }
+    }
     // vm.args -env overrides the inherited environment, as erlexec does.
     env.extend(vm.env);
     for (k, v) in [

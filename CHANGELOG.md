@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-14
+
+### Fixed
+
+- A packed binary started without PWD, as an editor or an agent host starts one without a shell,
+  no longer fails with "`$PWD`: PWD is not set": `$PWD` in `[[mounts]]`, and the PWD the app is
+  given, fall back to the directory it was started in.
+
 ## [0.1.19] - 2026-12-13
 
 ### Added
