@@ -108,7 +108,8 @@ Runs `start` as a distributed Erlang node. See [Clustering](../guides/cluster.md
 - `~` (alone or before `/`), `$VAR` and `${VAR}` expand where the binary runs, not where it is
   packed: `$PWD` is the directory the user runs the binary in. When nothing set PWD, as when an app
   starts the binary without a shell, it is the directory the binary was started in, and the app is
-  given that PWD too. Any other unset variable is an error, not an empty string, so `$UNSET/data`
+  given that PWD too. A packed mount of `/` itself (started in `/`, as agent hosts often start
+  one) is left out: it would hand the app the whole disk. Any other unset variable is an error, not an empty string, so `$UNSET/data`
   never mounts `/data`.
 - Without `guest`, the app sees the host path at the same path. The app starts in `/`; it can call
   `File.cd(System.get_env("PWD"))`.

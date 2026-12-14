@@ -777,7 +777,11 @@ fn app_main(app: App, args: &[String]) -> Result<()> {
 fn apply_packed_paths(m: &Manifest, o: &mut RunOpts, host_home: &str) -> Result<()> {
     if !o.mounts_given {
         for mount in &m.mounts {
-            o.mounts.push(packed_mount(mount, host_home, host_var).context("[[mounts]] in ampoule.toml")?);
+            let m = packed_mount(mount, host_home, host_var).context("[[mounts]] in ampoule.toml")?;
+            if whole_disk(&m) {
+                continue;
+            }
+            o.mounts.push(m);
         }
     }
     if m.home.as_deref().map(config::parse_home).transpose()?.unwrap_or(false) {
@@ -798,6 +802,13 @@ fn host_var(k: &str) -> Option<String> {
 /// The directory the binary was started in, as a UTF-8 path, if it has one.
 fn started_in() -> Option<String> {
     std::env::current_dir().ok()?.into_os_string().into_string().ok()
+}
+
+/// A packed mount of the host's `/`, or onto the app's `/`: never meant. `$PWD` is `/` when the
+/// binary is started there (an agent host's default), and mounting it would hand the app the whole
+/// disk and hide its own files under `/app`. Such a mount is left out.
+fn whole_disk((host, guest, _): &(PathBuf, String, bool)) -> bool {
+    host == Path::new("/") || guest == "/"
 }
 
 /// One packed mount as (host, guest, read-only), its paths expanded; with `create`, a missing host
@@ -1499,6 +1510,19 @@ mod tests {
         assert!(!ro);
         let other = config::Mount { host: "~/work".into(), guest: Some("/data/../w".into()), ro: true, create: false };
         assert_eq!(packed_mount(&other, &home, var).unwrap().1, "/w");
+    }
+
+    #[test]
+    fn a_packed_mount_of_the_whole_disk_is_left_out() {
+        let root = |_: &str| Some("/".to_string());
+        let pwd = config::Mount { host: "$PWD".into(), guest: None, ro: false, create: false };
+        let m = packed_mount(&pwd, "/h", root).unwrap();
+        assert!(whole_disk(&m));
+        let onto_root = (PathBuf::from("/tmp"), "/".to_string(), false);
+        assert!(whole_disk(&onto_root));
+        let dir = TestDir::new("packed-mount-part");
+        let part = (dir.0.clone(), dir.0.to_string_lossy().into_owned(), false);
+        assert!(!whole_disk(&part));
     }
 
     #[test]

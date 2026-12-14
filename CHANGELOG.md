@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-12-14
+
+### Fixed
+
+- A packed binary started in `/` (an agent host's default) no longer mounts the whole disk for
+  `$PWD`, which hid the app's own files and made starting a program from `priv` fail with
+  `eacces`. A packed mount of `/` is left out.
+
 ## [0.1.20] - 2026-12-14
 
 ### Fixed
