@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn window_size_changes_reach_a_guest_using_its_terminal_only() {
-        let engine = wasmtime::Engine::new(&crate::engine::config()).unwrap();
+        let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
         let memory = wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 1)).unwrap();
         let k = Kernel::new(crate::mem::Mem::new(memory), Vec::new(), Vec::new(), Vec::new(), Default::default());
         let (rx, tx) = rustix::pipe::pipe().unwrap();

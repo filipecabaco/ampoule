@@ -394,7 +394,7 @@ mod tests {
     use super::*;
 
     fn kernel_with(mounts: Vec<Mount>) -> Kernel {
-        let engine = wasmtime::Engine::new(&crate::engine::config()).unwrap();
+        let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
         let memory = wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 1)).unwrap();
         Kernel::new(Mem::new(memory), Vec::new(), Vec::new(), mounts, Policy::default())
     }

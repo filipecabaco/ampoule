@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::cache;
 use crate::config::ReleaseInfo;
+use crate::engine::Mode;
 
 /// An engine as `ampoule` carries it.
 #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
@@ -55,17 +56,17 @@ fn major(vsn: &str) -> &str {
 }
 
 impl Source {
-    /// The engine compiled for `target`, as `nif::precompile` makes it. Kept in the cache, since it
-    /// takes a few seconds.
-    pub fn native(&self, target: &str) -> Result<Vec<u8>> {
+    /// The engine compiled for `target` in `mode`, as `nif::precompile` makes it. Kept in the cache,
+    /// since it takes a few seconds.
+    pub fn native(&self, target: &str, mode: Mode) -> Result<Vec<u8>> {
         let cached =
-            cache::native_dir().map(|dir| cache::native_key(self.otp, target, &crate::nif::compatibility(target)?).map(|key| (dir, key))).transpose()?;
+            cache::native_dir().map(|dir| cache::native_key(self.otp, target, &crate::nif::compatibility(target, mode)?).map(|key| (dir, key))).transpose()?;
         if let Some(native) = cached.as_ref().and_then(|(dir, key)| cache::get_native(dir, key)) {
             return Ok(native);
         }
         eprintln!("==> compiling the OTP {} engine for {target}", self.otp);
         let wasm = zstd::bulk::decompress(self.wasm, 512 << 20)?;
-        let native = crate::nif::precompile(&wasm, target)?;
+        let native = crate::nif::precompile(&wasm, target, mode)?;
         if let Some((dir, key)) = &cached {
             cache::put_native(dir, key, &native);
         }

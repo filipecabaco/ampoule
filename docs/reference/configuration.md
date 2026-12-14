@@ -27,6 +27,9 @@ LANG = "C.UTF-8"
 [start.env]                      # defaults for `start` only
 PHX_SERVER = "true"
 
+[engine]
+mode = "throughput"              # faster code for ~8 ms more at each start (default: "startup")
+
 [network]
 listen = [4000]                  # the only ports the app may bind (default: any)
 port_map = { 4000 = 8080 }       # app port -> host port
@@ -139,6 +142,21 @@ only setting packing uses and the binary does not carry.
 When packing rebuilds NIFs, it fails on an entry for an app without a NIF, or whose NIF cargo does
 not build. A release with no NIFs, or one packed with `--allow-native`, rebuilds none and ignores
 `[nifs]`. See [Rust](../guides/nifs.md#rust).
+
+## `[engine]`
+
+`mode` sets what packing compiles the engine for, on every target but `ios` (which runs ERTS's own
+interpreter, not the engine):
+
+- `startup` (the default): the fastest start. The engine's function tables fill in as calls first
+  reach each entry, so each indirect call checks that its entry is filled in.
+- `throughput`: tables are filled when the VM starts, and indirect calls skip that check. ERTS
+  calls through function pointers everywhere, so code runs 2-5% faster on CPU-bound work, and each
+  start takes about 8 ms longer. Use it for servers that start once and run for a long time.
+
+The binary carries the mode and starts its engine configured for it; `<binary> info` shows it when
+it is `throughput`. Changing it needs a new pack, and the first pack in each mode compiles the
+engine again (it is cached per mode after that).
 
 ## `idle_stop`, `restart`, `memory_alarm`, `native_cache`
 

@@ -5,6 +5,17 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `[engine] mode = "throughput"` in `ampoule.toml` compiles the engine for faster running code,
+  2-5% on CPU-bound work, for about 8 ms more at each start. The default, `startup`, is unchanged.
+  See [`[engine]`](docs/reference/configuration.md#engine).
+
+### Changed
+
+- The compiled-engine cache keys on what the engine was compiled under, so each mode has its own
+  entry. The first pack after upgrading compiles the engine again.
+
 ## [0.1.21] - 2026-12-14
 
 ### Fixed

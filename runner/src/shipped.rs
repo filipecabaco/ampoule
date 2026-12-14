@@ -267,7 +267,7 @@ mod tests {
 
     /// A kernel with `fs` at /app, programs from priv/ extracted to `priv_dir`.
     fn kernel(fs: &std::sync::Arc<RootFs>, priv_dir: Option<PathBuf>) -> Kernel {
-        let engine = wasmtime::Engine::new(&crate::engine::config()).unwrap();
+        let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
         let memory = wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 1)).unwrap();
         let mounts = vec![crate::kernel::Mount { guest: crate::APP.into(), backend: crate::kernel::Backend::Embedded(fs.clone()) }];
         let mut policy = crate::policy::Policy::default();

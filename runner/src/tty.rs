@@ -328,7 +328,7 @@ mod tests {
     }
 
     fn kernel() -> Kernel {
-        let engine = wasmtime::Engine::new(&crate::engine::config()).unwrap();
+        let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
         let memory = wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 1)).unwrap();
         Kernel::new(crate::mem::Mem::new(memory), Vec::new(), Vec::new(), Vec::new(), Default::default())
     }
