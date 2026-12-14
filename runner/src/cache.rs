@@ -27,14 +27,16 @@ pub fn native_dir() -> Option<PathBuf> {
     root().map(|r| r.join("compiled"))
 }
 
-/// The key of an engine compiled for `target`. This executable decides everything else about it:
-/// it holds the engine and the compiler.
-pub fn native_key(otp: &str, target: &str) -> Result<String> {
+/// The key of an engine compiled for `target`: this executable, which holds the engine and the
+/// compiler, and `compatibility` (`nif::compatibility`), what the code was compiled under. The
+/// second is not implied by the first once a setting comes from somewhere else.
+pub fn native_key(otp: &str, target: &str, compatibility: &[u8]) -> Result<String> {
     let mut h = Sha256::new();
-    field(&mut h, b"ampoule-native-1");
+    field(&mut h, b"ampoule-native-2");
     field(&mut h, crate::pack::self_bytes()?);
     field(&mut h, otp.as_bytes());
     field(&mut h, target.as_bytes());
+    field(&mut h, compatibility);
     Ok(hex(h))
 }
 
