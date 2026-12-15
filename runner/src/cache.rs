@@ -2,6 +2,10 @@
 //! with a project's NIFs. Linking beam.wasm with a project's NIFs takes seconds of
 //! LTO, and its output depends only on what the link reads, so an engine is stored under a hash
 //! of exactly that: the kit, the wasi-sdk, this ampoule, and each NIF's archive and settings.
+//!
+//! What is stored ends up in packed apps, so the cache is only used when it is this user's alone:
+//! each directory and file owned by them, not a symlink, and writable by nobody else (as
+//! `native_cache` requires of its own).
 
 use std::path::{Path, PathBuf};
 
@@ -14,9 +18,10 @@ use crate::toolchain::Toolchain;
 /// Engines kept; older ones are removed when a new one is stored.
 const KEEP: usize = 8;
 
-/// `~/.cache/ampoule/engines`, or none with `AMPOULE_NO_CACHE` set (to anything but `0`).
+/// `~/.cache/ampoule/engines`, or none with `AMPOULE_NO_CACHE` set (to anything but `0`) or when it
+/// is not this user's alone.
 pub fn dir() -> Option<PathBuf> {
-    root().map(|r| r.join("engines"))
+    trusted(root()?.join("engines"))
 }
 
 /// Compiled engines kept: one per OTP major and target packed for, for an ampoule or two.
@@ -24,7 +29,7 @@ const KEEP_NATIVE: usize = 16;
 
 /// `~/.cache/ampoule/compiled`, for `ampoule`'s own engines compiled for a target; or none, as `dir`.
 pub fn native_dir() -> Option<PathBuf> {
-    root().map(|r| r.join("compiled"))
+    trusted(root()?.join("compiled"))
 }
 
 /// The key of an engine compiled for `target`: this executable, which holds the engine and the
@@ -43,7 +48,7 @@ pub fn native_key(otp: &str, target: &str, compatibility: &[u8]) -> Result<Strin
 /// The compiled engine stored under `key`. It is packed into apps, so it is checked whole.
 pub fn get_native(dir: &Path, key: &str) -> Option<Vec<u8>> {
     let path = dir.join(format!("{key}.native"));
-    let mut stored = std::fs::read(&path).ok()?;
+    let mut stored = read_private(&path)?;
     if !stored.split_first_chunk::<32>().is_some_and(|(sum, rest)| Sha256::digest(rest).to_vec() == sum) {
         let _ = std::fs::remove_file(&path);
         return None;
@@ -64,13 +69,13 @@ pub fn put_native(dir: &Path, key: &str, native: &[u8]) {
 /// ampoule, the wasi-sdk or the kit's ampoule-os headers change. None with `AMPOULE_NO_CACHE` set,
 /// or when the directory cannot be made: that only costs the next pack a full build.
 pub fn rust_dir(app: &str, krate: &Path, tc: &Toolchain) -> Option<PathBuf> {
-    rust_dir_in(&root()?, app, krate, tc)
+    rust_dir_in(&trusted(root()?.join("rust"))?, app, krate, tc)
 }
 
 fn rust_dir_in(root: &Path, app: &str, krate: &Path, tc: &Toolchain) -> Option<PathBuf> {
     let mut h = Sha256::new();
     field(&mut h, krate.to_string_lossy().as_bytes());
-    let dir = root.join("rust").join(format!("{app}-{}", &hex(&h.finalize())[..16]));
+    let dir = root.join(format!("{app}-{}", &hex(&h.finalize())[..16]));
     rust_key(tc).and_then(|key| keyed_dir(&dir, &key)).inspect_err(|e| eprintln!("==> not caching the Rust build of {app}: {e}")).ok()
 }
 
@@ -97,7 +102,35 @@ fn root() -> Option<PathBuf> {
     if disabled() {
         return None;
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/ampoule"))
+    trusted(PathBuf::from(std::env::var_os("HOME")?).join(".cache/ampoule"))
+}
+
+/// `dir`, made private when it is missing, if it is a directory of this user's that only they can
+/// write; else None, saying why.
+pub fn trusted(dir: PathBuf) -> Option<PathBuf> {
+    match crate::native_cache::ready(&dir) {
+        Ok(()) => Some(dir),
+        Err(why) => {
+            eprintln!("==> not using the cache in {}: {why}", dir.display());
+            None
+        },
+    }
+}
+
+/// The contents of `path` when it is a file of this user's that only they can write (a symlink is
+/// not followed). Checked on the open file, the one read.
+pub fn read_private(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !crate::native_cache::private(&meta) {
+        eprintln!("==> not using {}: it is not a file of this user's that only they can write", path.display());
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// `AMPOULE_NO_CACHE` is set, to anything but `0`: no cache is read or written.
@@ -161,7 +194,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// The engine stored under `key`, marked as recently used.
 pub fn get(dir: &Path, key: &str) -> Option<Vec<u8>> {
     let path = dir.join(format!("{key}.wasm"));
-    let wasm = std::fs::read(&path).ok()?;
+    let wasm = read_private(&path)?;
     // A wasm module starts with "\0asm"; anything else is a damaged entry, linked again.
     if !wasm.starts_with(b"\0asm") {
         let _ = std::fs::remove_file(&path);
@@ -218,7 +251,7 @@ fn prune(dir: &Path, ext: &str, keep: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{get, get_native, keyed_dir, prune, put, put_native, rust_dir_in, rust_key};
+    use super::{get, get_native, keyed_dir, prune, put, put_native, rust_dir_in, rust_key, trusted};
     use crate::toolchain::Toolchain;
     use crate::TestDir;
     use std::path::Path;
@@ -249,6 +282,31 @@ mod tests {
         *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&path, bytes).unwrap();
         assert!(get_native(&d, "k").is_none() && !path.exists());
+    }
+
+    #[test]
+    fn a_cache_others_can_write_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let t = TestDir::new("cache-private");
+        let d = t.0.join("c");
+        assert_eq!(trusted(d.clone()), Some(d.clone()));
+        put_native(&d, "k", b"code");
+        put(&d, "w", b"\0asm\x01\0\0\0");
+        // A stored engine anyone else can write is not read.
+        mode(&d.join("k.native"), 0o666);
+        mode(&d.join("w.wasm"), 0o664);
+        assert!(get_native(&d, "k").is_none() && get(&d, "w").is_none());
+        // Nor is one reached through a symlink.
+        mode(&d.join("k.native"), 0o644);
+        std::os::unix::fs::symlink(d.join("k.native"), d.join("l.native")).unwrap();
+        assert!(get_native(&d, "k").is_some() && get_native(&d, "l").is_none());
+        // Nor is a directory others can write used at all.
+        mode(&d, 0o777);
+        assert_eq!(trusted(d.clone()), None);
+        std::os::unix::fs::symlink(&d, t.0.join("link")).unwrap();
+        mode(&d, 0o700);
+        assert_eq!(trusted(t.0.join("link")), None);
     }
 
     #[test]
@@ -308,7 +366,7 @@ mod tests {
         let (a, b) = (Path::new("/a/_build/ampoule-nif/deps/mdex/native/x"), Path::new("/b/_build/ampoule-nif/deps/mdex/native/x"));
         let root = d.join("cache");
         let dir_a = rust_dir_in(&root, "mdex", a, &tc).unwrap();
-        assert!(dir_a.is_dir() && dir_a.starts_with(root.join("rust")));
+        assert!(dir_a.is_dir() && dir_a.starts_with(&root));
         assert_eq!(rust_dir_in(&root, "mdex", a, &tc).unwrap(), dir_a);
         assert_ne!(rust_dir_in(&root, "mdex", b, &tc).unwrap(), dir_a);
 

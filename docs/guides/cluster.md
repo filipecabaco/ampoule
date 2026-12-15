@@ -53,17 +53,19 @@ its own host port and send the other's there:
 ## The cookie
 
 The cookie comes from `--cookie-file` (`AMPOULE_COOKIE_FILE`), then `RELEASE_COOKIE`, then
-`cookie_file` in `ampoule.toml`, then the release's own `releases/COOKIE`, as with `mix release`.
-That last one is generated when the release is built and packed into the binary, so anyone with
-the binary has it: set one of the others in production. The cookie reaches the VM on its command
-line inside the runtime, which the host's `ps` does not show, and ampoule never prints it.
+`cookie_file` in `ampoule.toml`. One of them is required: without a cookie, a distributed command
+stops at start and says how to set one. The release's own `releases/COOKIE`, which `mix release`
+falls back to, is not used, and packing leaves it out of the binary: it is generated when the
+release is built, so anyone with a copy of the binary would have it. The cookie reaches the VM on
+its command line inside the runtime, which the host's `ps` does not show, and ampoule never prints
+it.
 
 ## The network policy
 
 The network policy applies to distribution as to any socket. The distribution port is allowed even
-when `--listen` leaves it out, `--port-map` maps it (except with `epmd = "host"`, where epmd would
-give peers the app's port), and connections to peers go through `--rewrite-connect` and
-`--deny-connect`.
+when `--listen` leaves it out, and so is the ephemeral port a node listens on with `epmd = "host"`
+and no fixed port. `--port-map` maps it (except with `epmd = "host"`, where epmd would give peers
+the app's port), and connections to peers go through `--rewrite-connect` and `--deny-connect`.
 
 Node names must resolve inside the app. An IP address works as it is. The host's own name (what
 `-sname` uses) is added to the app's `/etc/hosts` as `127.0.0.1` when the host's file does not

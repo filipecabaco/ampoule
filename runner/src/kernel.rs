@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Instant, SystemTime};
 
 use crate::errno;
-use crate::hostfs::{self, HostNode, Walk};
+use crate::hostfs::{self, HostNode, Id, Root, Walk};
 use crate::mem::{Mem, R};
 use crate::policy::Policy;
 use crate::vfs::RootFs;
@@ -88,11 +88,20 @@ pub enum Backend {
     Embedded(Arc<RootFs>),
     /// The generated /proc (see `proc`).
     Proc,
-    /// A host directory or file; `ro` refuses writes, creation and removal.
+    /// A host directory or file, opened when the runtime starts (`Backend::host`); `ro` refuses
+    /// writes, creation and removal. `path` is where host programs find it.
     Host {
         path: PathBuf,
         ro: bool,
+        root: Root,
     },
+}
+
+impl Backend {
+    /// The host directory or file `path`, opened now: the mount means it from then on.
+    pub fn host(path: &Path, ro: bool) -> std::io::Result<Backend> {
+        Ok(Backend::Host { path: path.canonicalize()?, ro, root: Root::open(path)? })
+    }
 }
 
 pub struct Mount {
@@ -103,7 +112,8 @@ pub struct Mount {
 /// Which mount a guest path falls in, before any symlink is resolved.
 enum Target<'a> {
     Host {
-        root: &'a Path,
+        root: &'a Root,
+        path: &'a Path,
         mount_guest: &'a str,
         /// The path below the mount, normalized and without a leading "/" ("" for the mount itself).
         rel: String,
@@ -227,7 +237,7 @@ impl Kernel {
             return match &m.backend {
                 Backend::Embedded(fs) => Target::Embedded { fs, path: rest.to_string() },
                 Backend::Proc => Target::Proc { path: rest.to_string() },
-                Backend::Host { path, ro } => Target::Host { root: path, mount_guest: &m.guest, rel: rest.trim_start_matches('/').to_string(), ro: *ro },
+                Backend::Host { path, ro, root } => Target::Host { root, path, mount_guest: &m.guest, rel: rest.trim_start_matches('/').to_string(), ro: *ro },
             };
         }
         let prefix = if guest == "/" { "/".to_string() } else { format!("{guest}/") };
@@ -243,7 +253,7 @@ impl Kernel {
         let mut guest = normalize(guest);
         for _ in 0..=hostfs::MAX_HOPS {
             match self.locate(&guest) {
-                Target::Host { root, mount_guest, rel, ro } => match hostfs::walk(root, mount_guest, &rel, ro, follow)? {
+                Target::Host { root, mount_guest, rel, ro, .. } => match hostfs::walk(root, mount_guest, &rel, ro, follow)? {
                     Walk::Node(node) => return Ok(Node::Host(node)),
                     Walk::Redirect(next) => guest = next,
                 },
@@ -261,23 +271,32 @@ impl Kernel {
     pub fn host_path(&self, guest: &str) -> R<PathBuf> {
         let Node::Host(n) = self.resolve(guest, true)? else { return Err(errno::NOENT) };
         match self.locate(&n.guest) {
-            Target::Host { root, rel, .. } if rel.is_empty() => Ok(root.to_path_buf()),
-            Target::Host { root, rel, .. } => Ok(root.join(rel)),
+            Target::Host { path, rel, .. } if rel.is_empty() => Ok(path.to_path_buf()),
+            Target::Host { path, rel, .. } => Ok(path.join(rel)),
             _ => Err(errno::NOENT),
         }
     }
 
-    /// Is the host path `p` inside a mount the guest can write to? Not when the guest path that
-    /// mount gives it falls in another mount, mounted over that part of it (as /tmp/.ampoule is
-    /// over /tmp): the guest reaches the host path only through that guest path.
+    /// Is the host path `p` a file or directory the guest can write to, or inside one? Compared by
+    /// identity (device and inode), not by spelling, so a path a case-insensitive file system
+    /// spells differently still counts.
     pub fn guest_writable(&self, p: &Path) -> bool {
-        self.mounts.iter().any(|m| {
-            let Backend::Host { path, ro: false } = &m.backend else { return false };
-            let Ok(rel) = p.strip_prefix(path) else { return false };
-            let Some(rel) = rel.to_str() else { return true };
-            let guest = normalize(&format!("{}/{rel}", m.guest));
-            self.mount_point(&guest) == Some(m.guest.as_str())
-        })
+        let roots: Vec<Id> = self
+            .mounts
+            .iter()
+            .filter_map(|m| match &m.backend {
+                Backend::Host { ro: false, root, .. } => root.id().ok(),
+                _ => None,
+            })
+            .collect();
+        hostfs::within(p, &roots)
+    }
+
+    /// Is the open host file `fd` a host mount's own file or directory (such as /dev/null)?
+    pub fn is_mount_root(&self, fd: BorrowedFd<'_>) -> bool {
+        let Ok(st) = rustix::fs::fstat(fd) else { return false };
+        let id = Id::of_stat(&st);
+        self.mounts.iter().any(|m| matches!(&m.backend, Backend::Host { root, .. } if root.id() == Ok(id)))
     }
 
     /// Mount points directly below `guest`, which appear as directories in its listing.
@@ -373,8 +392,26 @@ impl Kernel {
     }
 }
 
-/// The host's /etc/hosts plus `extra` (name, ip) entries, written to `dir`.
-pub fn hosts_file(dir: &std::path::Path, extra: &[(String, String)]) -> anyhow::Result<PathBuf> {
+/// A read-only mount whose host directory or file lies inside one the app can write, through
+/// another mount, protects nothing: the app could change it there. Refuse to start with one, and
+/// say what to do instead. `mounts` are (guest, host, read-only).
+pub fn check_overlaps(mounts: &[(&str, &Path, bool)]) -> anyhow::Result<()> {
+    let writable: Vec<(&str, &Path, Id)> = mounts.iter().filter(|(_, _, ro)| !ro).filter_map(|(g, h, _)| Some((*g, *h, Id::of_path(h)?))).collect();
+    for (guest, host, _) in mounts.iter().filter(|(_, _, ro)| *ro) {
+        if let Some((wg, wh, _)) = writable.iter().find(|(_, _, id)| hostfs::within(host, &[*id])) {
+            anyhow::bail!(
+                "the read-only mount {guest} ({}) is inside {}, which {wg} mounts read-write: the app could change it through {wg}. \
+                 Mount {guest} read-write as well, or mount a directory at {wg} that does not contain it",
+                host.display(),
+                wh.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The host's /etc/hosts plus `extra` (name, ip) entries, as text.
+pub fn hosts_text(extra: &[(String, String)]) -> String {
     let mut text = std::fs::read_to_string("/etc/hosts").unwrap_or_else(|_| "127.0.0.1\tlocalhost\n".into());
     if !text.ends_with('\n') {
         text.push('\n');
@@ -382,9 +419,15 @@ pub fn hosts_file(dir: &std::path::Path, extra: &[(String, String)]) -> anyhow::
     for (name, ip) in extra {
         text.push_str(&format!("{ip}\t{name}\n"));
     }
-    let path = dir.join(".hosts");
-    std::fs::write(&path, text)?;
-    Ok(path)
+    text
+}
+
+/// A kernel over `mounts` with a one-page memory, for tests.
+#[cfg(test)]
+pub fn test_kernel(mounts: Vec<Mount>, policy: Policy) -> Kernel {
+    let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
+    let memory = wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 1)).unwrap();
+    Kernel::new(Mem::new(memory), Vec::new(), Vec::new(), mounts, policy)
 }
 
 #[cfg(test)]
@@ -394,13 +437,12 @@ mod tests {
     use super::*;
 
     fn kernel_with(mounts: Vec<Mount>) -> Kernel {
-        let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
-        let memory = wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 1)).unwrap();
-        Kernel::new(Mem::new(memory), Vec::new(), Vec::new(), mounts, Policy::default())
+        test_kernel(mounts, Policy::default())
     }
 
+    /// A mount that only names `path`: for tests of which mount a guest path falls in.
     fn host(guest: &str, path: &str) -> Mount {
-        Mount { guest: guest.into(), backend: Backend::Host { path: path.into(), ro: false } }
+        Mount { guest: guest.into(), backend: Backend::Host { path: path.into(), ro: false, root: Root::open(Path::new("/")).unwrap() } }
     }
 
     #[test]
@@ -416,13 +458,13 @@ mod tests {
     #[test]
     fn locate_maps_a_path_below_a_host_mount() {
         let k = kernel_with(vec![host("/tmp", "/host/tmp")]);
-        assert!(matches!(k.locate("/tmp/x/y"), Target::Host { root, rel, .. } if root == Path::new("/host/tmp") && rel == "x/y"));
+        assert!(matches!(k.locate("/tmp/x/y"), Target::Host { path, rel, .. } if path == Path::new("/host/tmp") && rel == "x/y"));
     }
 
     #[test]
     fn locate_prefers_the_longest_mount() {
         let k = kernel_with(vec![host("/etc", "/host/etc"), host("/etc/hosts", "/host/hosts")]);
-        assert!(matches!(k.locate("/etc/hosts"), Target::Host { root, rel, .. } if root == Path::new("/host/hosts") && rel.is_empty()));
+        assert!(matches!(k.locate("/etc/hosts"), Target::Host { path, rel, .. } if path == Path::new("/host/hosts") && rel.is_empty()));
     }
 
     #[test]
@@ -444,13 +486,19 @@ mod tests {
         std::fs::create_dir_all(dir.0.join("data")).unwrap();
         std::fs::write(dir.0.join("tmp/sub/file"), b"inside").unwrap();
         std::fs::write(dir.0.join("secret"), b"outside every mount").unwrap();
-        let tmp = dir.0.join("tmp").canonicalize().unwrap();
-        let data = dir.0.join("data").canonicalize().unwrap();
         let k = kernel_with(vec![
-            Mount { guest: "/tmp".into(), backend: Backend::Host { path: tmp, ro: false } },
-            Mount { guest: "/data".into(), backend: Backend::Host { path: data, ro: true } },
+            Mount { guest: "/tmp".into(), backend: Backend::host(&dir.0.join("tmp"), false).unwrap() },
+            Mount { guest: "/data".into(), backend: Backend::host(&dir.0.join("data"), true).unwrap() },
         ]);
         (dir, k)
+    }
+
+    /// The names in the guest directory `guest`.
+    fn ls(k: &Kernel, guest: &str) -> Vec<String> {
+        let Ok(Node::Host(n)) = k.resolve(guest, true) else { panic!("{guest} is not a host directory") };
+        let mut names: Vec<String> = hostfs::list(&n).unwrap().into_iter().map(|(name, _, _)| String::from_utf8(name).unwrap()).collect();
+        names.sort();
+        names
     }
 
     fn link(dir: &crate::TestDir, at: &str, target: &str) {
@@ -466,13 +514,46 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_mount_over_part_of_a_writable_one_is_not_guest_writable() {
-        let (dir, mut k) = sandbox();
-        let root = dir.0.canonicalize().unwrap();
-        k.mounts.push(Mount { guest: "/tmp/sub".into(), backend: Backend::Host { path: root.join("tmp/sub"), ro: true } });
-        k.mounts.sort_by_key(|m| std::cmp::Reverse(m.guest.len()));
-        assert!(!k.guest_writable(&root.join("tmp/sub/file")) && k.guest_writable(&root.join("tmp/other")));
-        assert_eq!((k.mount_point("/tmp/sub/file"), k.mount_point("/tmp/subx")), (Some("/tmp/sub"), Some("/tmp")));
+    fn a_writable_path_counts_however_it_is_spelled() {
+        let (dir, k) = sandbox();
+        // Another name for the writable directory: a symlink to it, outside every mount.
+        std::os::unix::fs::symlink(dir.0.join("tmp"), dir.0.join("alias")).unwrap();
+        assert!(k.guest_writable(&dir.0.join("alias/sub/file")));
+        assert!(!k.guest_writable(&dir.0.join("data/x")));
+    }
+
+    #[test]
+    fn a_mount_keeps_the_directory_it_was_started_with() {
+        let dir = crate::TestDir::new("pinned");
+        std::fs::create_dir_all(dir.0.join("proj/data")).unwrap();
+        std::fs::create_dir_all(dir.0.join("outside")).unwrap();
+        std::fs::write(dir.0.join("proj/data/mine"), b"").unwrap();
+        std::fs::write(dir.0.join("outside/theirs"), b"").unwrap();
+        let k = kernel_with(vec![
+            Mount { guest: "/proj".into(), backend: Backend::host(&dir.0.join("proj"), false).unwrap() },
+            Mount { guest: "/data".into(), backend: Backend::host(&dir.0.join("proj/data"), false).unwrap() },
+        ]);
+        // The mount point's host path is moved aside and replaced by a link elsewhere.
+        std::fs::rename(dir.0.join("proj/data"), dir.0.join("proj/moved")).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("outside"), dir.0.join("proj/data")).unwrap();
+        assert_eq!(ls(&k, "/data"), vec!["mine"]);
+    }
+
+    #[test]
+    fn a_read_only_mount_inside_a_writable_one_is_refused() {
+        let dir = crate::TestDir::new("overlap");
+        for d in ["a/sub/ro", "b", "c/w"] {
+            std::fs::create_dir_all(dir.0.join(d)).unwrap();
+        }
+        std::os::unix::fs::symlink(dir.0.join("a"), dir.0.join("alias")).unwrap();
+        let (a, ro, alias, b, c, w) =
+            (dir.0.join("a"), dir.0.join("a/sub/ro"), dir.0.join("alias/sub/ro"), dir.0.join("b"), dir.0.join("c"), dir.0.join("c/w"));
+        let err = check_overlaps(&[("/data", &a, false), ("/data/sub/ro", &ro, true)]).unwrap_err().to_string();
+        assert!(err.contains("/data/sub/ro") && err.contains("read-write"), "{err}");
+        // Spelled another way, it is the same directory.
+        assert!(check_overlaps(&[("/data", &a, false), ("/ro", &alias, true)]).is_err());
+        // Side by side, or writable inside read-only, is fine.
+        assert!(check_overlaps(&[("/a", &a, false), ("/b", &b, true), ("/c", &c, true), ("/w", &w, false)]).is_ok());
     }
 
     #[test]

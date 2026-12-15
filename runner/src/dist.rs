@@ -217,20 +217,22 @@ impl Dist {
         a
     }
 
-    /// The cookie: `--cookie-file`, then `RELEASE_COOKIE`, then `cookie_file` in ampoule.toml,
-    /// then the release's own `releases/COOKIE` (as `mix release` does). Returns it and where it
-    /// came from (never the cookie itself in a message).
-    pub fn cookie(&self, env: Option<String>, release_cookie: Option<String>) -> Result<(String, String)> {
+    /// The cookie: `--cookie-file`, then `RELEASE_COOKIE`, then `cookie_file` in ampoule.toml.
+    /// Never the release's own `releases/COOKIE`: that file is in the app's image, where the app,
+    /// and anyone with a copy of the binary, can read it. Returns the cookie and where it came from
+    /// (never the cookie itself in a message).
+    pub fn cookie(&self, env: Option<String>) -> Result<(String, String)> {
         let (cookie, source) = if let Some(f) = &self.cookie_file {
             (read_cookie(f)?, f.display().to_string())
         } else if let Some(c) = env.filter(|c| !c.is_empty()) {
             (c, "RELEASE_COOKIE".into())
         } else if let Some(f) = &self.config_cookie_file {
             (read_cookie(f)?, f.display().to_string())
-        } else if let Some(c) = release_cookie {
-            (c, "the release's releases/COOKIE".into())
         } else {
-            bail!("distribution needs a cookie: set RELEASE_COOKIE, pass --cookie-file FILE, or set cookie_file in [distribution]");
+            bail!(
+                "distribution needs a cookie: set RELEASE_COOKIE, pass --cookie-file FILE, or set cookie_file in [distribution] \
+                 (the release's releases/COOKIE is not used: it is packed into the binary)"
+            );
         };
         let cookie = cookie.trim().to_string();
         if cookie.is_empty() {
@@ -394,22 +396,22 @@ mod tests {
         std::fs::write(&flag, "from-flag\n").unwrap();
         std::fs::write(&cfg, "from-config").unwrap();
         let mut d = opts(Some("a"), None).resolve("app").unwrap();
-        assert!(d.cookie(None, None).is_err());
-        assert_eq!(d.cookie(None, Some("rel".into())).unwrap().0, "rel");
+        let err = d.cookie(None).unwrap_err().to_string();
+        assert!(err.contains("RELEASE_COOKIE") && err.contains("--cookie-file") && err.contains("cookie_file"));
         d.config_cookie_file = Some(cfg);
-        assert_eq!(d.cookie(None, Some("rel".into())).unwrap().0, "from-config");
-        assert_eq!(d.cookie(Some("env".into()), Some("rel".into())).unwrap(), ("env".to_string(), "RELEASE_COOKIE".to_string()));
+        assert_eq!(d.cookie(None).unwrap().0, "from-config");
+        assert_eq!(d.cookie(Some("env".into())).unwrap(), ("env".to_string(), "RELEASE_COOKIE".to_string()));
         d.cookie_file = Some(flag);
-        assert_eq!(d.cookie(Some("env".into()), None).unwrap().0, "from-flag");
+        assert_eq!(d.cookie(Some("env".into())).unwrap().0, "from-flag");
         d.cookie_file = Some(dir.0.join("missing"));
-        assert!(d.cookie(Some("env".into()), None).is_err());
+        assert!(d.cookie(Some("env".into())).is_err());
         let empty = dir.0.join("empty");
         std::fs::write(&empty, " \n").unwrap();
         d.cookie_file = Some(empty);
-        let err = d.cookie(None, None).unwrap_err().to_string();
+        let err = d.cookie(None).unwrap_err().to_string();
         assert!(err.contains("empty"));
         d.cookie_file = None;
-        let err = d.cookie(Some("-n secret".into()), None).unwrap_err().to_string();
+        let err = d.cookie(Some("-n secret".into())).unwrap_err().to_string();
         assert!(err.contains("starts with '-'") && !err.contains("secret"));
     }
 

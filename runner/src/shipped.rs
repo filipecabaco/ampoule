@@ -3,10 +3,11 @@
 //! otherwise they run as host programs do (see `spawn`).
 //!
 //! A packed release's files exist only in the embedded image, so the first start of a program from
-//! an app's priv/ extracts that whole directory to the run's private /tmp, under
-//! `.ampoule/priv/<app>-<vsn>/`, with the image's layout and modes: a program that finds files next
-//! to it through its own path finds them there too. Each app's priv/ is extracted once per run. The
-//! guest sees /tmp/.ampoule read-only (see `main::run_vm`), so it cannot change what runs. Only a
+//! an app's priv/ extracts that whole directory to the runtime's own files in the run's directory
+//! (`rt/priv/<app>-<vsn>/`, see `rundir`), with the image's layout and modes: a program that finds
+//! files next to it through its own path finds them there too. Each app's priv/ is extracted once
+//! per run. The guest sees them read-only at /tmp/.ampoule, and its writable /tmp is a sibling
+//! directory, so it cannot change what runs. Only a
 //! path that ends, after symlinks are resolved within the image, at a file below an app's priv/
 //! qualifies. Run from a release directory (`ampoule run`), the files are on the host and run in
 //! place.

@@ -129,13 +129,14 @@ impl Exec {
     }
 
     /// Read-only mounts that show the allowed executables to the guest. Paths the runtime's own
-    /// mounts own (the root, the release, /proc, /tmp) are left out.
+    /// mounts own (the root, the release, /proc, /tmp) are left out, and so is one gone from the
+    /// host since it was resolved.
     pub fn mounts(&self, reserved: &[&str]) -> Vec<Mount> {
         let owned = |g: &str| g == "/" || reserved.iter().any(|r| g == *r || g.starts_with(&format!("{r}/")));
         self.allowed
             .iter()
             .filter(|a| !owned(&a.guest))
-            .map(|a| Mount { guest: a.guest.clone(), backend: crate::kernel::Backend::Host { path: a.host.clone(), ro: true } })
+            .filter_map(|a| Some(Mount { guest: a.guest.clone(), backend: crate::kernel::Backend::host(&a.host, true).ok()? }))
             .collect()
     }
 }
@@ -276,6 +277,12 @@ fn cstring(b: &[u8]) -> R<CString> {
     CString::new(b).map_err(|_| errno::INVAL)
 }
 
+/// A variable the host's dynamic loader reads (`LD_*` on Linux, `DYLD_*` on macOS): it would let
+/// the app choose code for the program to load, so it is never passed on.
+fn loader_var(var: &[u8]) -> bool {
+    var.starts_with(b"LD_") || var.starts_with(b"DYLD_")
+}
+
 /// What to run for `req`, or the errno open_port reports.
 fn prepare(k: &Kernel, req: &Request) -> R<Prepared> {
     // A program from the release's own priv/ runs without being allowed; any other is the policy's.
@@ -299,7 +306,7 @@ fn prepare(k: &Kernel, req: &Request) -> R<Prepared> {
         return Err(errno::ACCES);
     };
     let mut env = Vec::with_capacity(req.env.len());
-    for var in &req.env {
+    for var in req.env.iter().filter(|v| !loader_var(v)) {
         // The guest's HOME is its /tmp: give the program the host directory behind it.
         let host_home = var.strip_prefix(b"HOME=").and_then(|v| k.host_path(&String::from_utf8_lossy(v)).ok());
         env.push(match host_home {
@@ -635,11 +642,21 @@ mod tests {
             allowed: vec![
                 Allowed { guest: "/".into(), host: "/".into(), dir: true },
                 Allowed { guest: "/app/bin".into(), host: "/x".into(), dir: true },
-                Allowed { guest: "/usr/bin/git".into(), host: "/usr/bin/git".into(), dir: false },
+                Allowed { guest: "/bin/sh".into(), host: "/bin/sh".into(), dir: false },
             ],
             priv_dir: None,
         };
         let guests: Vec<String> = exec.mounts(&["/app", "/proc"]).into_iter().map(|m| m.guest).collect();
-        assert_eq!(guests, vec!["/usr/bin/git".to_string()]);
+        assert_eq!(guests, vec!["/bin/sh".to_string()]);
+    }
+
+    #[test]
+    fn an_allowed_program_gets_no_dynamic_loader_variables() {
+        let policy = crate::policy::Policy { exec: Exec::resolve(&["/bin/sh".into()], ""), ..Default::default() };
+        let k = crate::kernel::test_kernel(policy.exec.mounts(&[]), policy);
+        let env = ["A=1", "LD_PRELOAD=/tmp/x.so", "LD_LIBRARY_PATH=/tmp", "DYLD_INSERT_LIBRARIES=/tmp/x.dylib", "DYLD_LIBRARY_PATH=/tmp", "B=2"];
+        let req = parse(&block(0, &["/bin/sh", "/"], &env, Some(&["sh"]))).unwrap();
+        let p = prepare(&k, &req).unwrap();
+        assert_eq!(p.env, vec![CString::new("A=1").unwrap(), CString::new("B=2").unwrap()]);
     }
 }

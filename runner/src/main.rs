@@ -30,6 +30,7 @@ mod nif;
 mod pack;
 mod policy;
 mod proc;
+mod rundir;
 mod setup;
 mod shipped;
 mod signals;
@@ -1104,90 +1105,16 @@ fn read_app_file(app: &Backend, guest: &str) -> Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// The host directory behind the guest's /tmp: `--tmp`, kept as is, or a per-process directory
-/// the runtime owns and removes when it exits.
-fn private_tmp(o: &RunOpts) -> Result<PathBuf> {
-    if let Some(t) = &o.tmp {
-        std::fs::create_dir_all(t.join(".ampoule"))?;
-        return Ok(t.canonicalize()?);
-    }
-    let base = std::env::temp_dir();
-    sweep_stale_tmps(&base);
-    // Named after the pid, but owned by whoever holds its lock: two runtimes with the same pid
-    // (in different PID namespaces sharing a /tmp) get different directories.
-    let pid = std::process::id();
-    let (t, lock) = (0..)
-        .map(|n| base.join(if n == 0 { format!("{OWNED_TMP_PREFIX}{pid}") } else { format!("{OWNED_TMP_PREFIX}{pid}-{n}") }))
-        .take(64)
-        .find_map(|t| {
-            std::fs::create_dir_all(t.join(".ampoule")).ok()?;
-            let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(t.join(".ampoule/lock")).ok()?;
-            lock.try_lock().is_ok().then_some((t, lock))
-        })
-        .context("no private /tmp directory available")?;
-    let t = t.canonicalize()?;
-    // Held, never released, for the life of the process: the kernel drops it however it ends.
-    let _ = OWNED_LOCK.set(lock);
-    if OWNED_TMP.set(t.clone()).is_ok() {
-        // Every way the guest ends the process (proc_exit, a trap, a raised signal) goes
-        // through exit(3), so this runs whichever thread ends it.
-        // SAFETY: registers a plain `extern "C" fn` that only touches statics set before it.
-        unsafe { libc::atexit(remove_owned_tmp) };
-    }
-    Ok(t)
-}
-
-const OWNED_TMP_PREFIX: &str = "ampoule-";
-static OWNED_TMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-static OWNED_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
-
-extern "C" fn remove_owned_tmp() {
-    if let Some(t) = OWNED_TMP.get() {
-        if let Some(dump) = remove_unless_crashed(t) {
-            eprintln!("ampoule: crash dump kept at {}", dump.display());
-        }
-    }
-}
-
-/// Remove a private /tmp unless the VM left a crash dump in it; returns the dump's path then.
-fn remove_unless_crashed(t: &Path) -> Option<PathBuf> {
-    let dump = t.join("erl_crash.dump");
-    if dump.exists() {
-        return Some(dump);
-    }
-    let _ = std::fs::remove_dir_all(t);
-    None
-}
-
-/// Private /tmp directories of runtimes that died without exiting (killed by a signal): those
-/// whose lock nobody holds. The lock, not the pid, decides, because pids are per PID namespace.
-fn sweep_stale_tmps(base: &Path) {
-    let Ok(entries) = std::fs::read_dir(base) else { return };
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let ours = name.to_str().and_then(|n| n.strip_prefix(OWNED_TMP_PREFIX)).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-        if !ours {
-            continue;
-        }
-        let dir = e.path();
-        let Ok(lock) = std::fs::OpenOptions::new().write(true).open(dir.join(".ampoule/lock")) else { continue };
-        if lock.try_lock().is_ok() {
-            remove_unless_crashed(&dir);
-        }
-    }
-}
-
-/// Files the runtime adds next to the release: sys.config overrides and the resolver
-/// configuration. os_mon's services all run port programs (memsup, cpu_sup, df), which would run
-/// on the host and report on it rather than on the VM, when the host can run them at all.
-fn write_overlay(tmp: &Path, crypto: &[u8]) -> Result<()> {
-    let dir = tmp.join(".ampoule");
-    std::fs::write(
-        dir.join("overlay.config"),
-        "[{os_mon, [{start_disksup, false}, {start_memsup, false}, {start_cpu_sup, false}, {start_os_sup, false}]}].\n",
+/// Files the runtime adds next to the release, in `rt` (see `rundir`): sys.config overrides and the
+/// resolver configuration. os_mon's services all run port programs (memsup, cpu_sup, df), which
+/// would run on the host and report on it rather than on the VM, when the host can run them at all.
+fn write_overlay(rt: &Path, crypto: &[u8]) -> Result<()> {
+    rundir::write_new(
+        &rt.join("overlay.config"),
+        b"[{os_mon, [{start_disksup, false}, {start_memsup, false}, {start_cpu_sup, false}, {start_os_sup, false}]}].\n",
     )?;
-    std::fs::write(dir.join("inetrc"), "{lookup, [file, dns]}.\n")?;
-    std::fs::write(dir.join("crypto.beam"), crypto)?;
+    rundir::write_new(&rt.join("inetrc"), b"{lookup, [file, dns]}.\n")?;
+    rundir::write_new(&rt.join("crypto.beam"), crypto)?;
     Ok(())
 }
 
@@ -1211,7 +1138,6 @@ fn crypto_beams(app: &Backend) -> Vec<String> {
 fn distribution(
     o: &RunOpts,
     m: &Manifest,
-    app: &Backend,
     vm: &mut vmargs::Expanded,
     policy: &mut policy::Policy,
     hosts: &mut Vec<(String, String)>,
@@ -1235,8 +1161,7 @@ fn distribution(
     if !from_vm.ignored.is_empty() {
         eprintln!("ampoule: ignoring VM flags {} (the node is set by the distribution options)", from_vm.ignored.join(", "));
     }
-    let release_cookie = read_app_file(app, &format!("{APP}/releases/COOKIE"))?;
-    let (cookie, source) = d.cookie(std::env::var("RELEASE_COOKIE").ok(), release_cookie)?;
+    let (cookie, source) = d.cookie(std::env::var("RELEASE_COOKIE").ok())?;
     if trace() {
         eprintln!("ampoule: distribution as {} with the cookie from {source}", d.node);
     }
@@ -1244,6 +1169,7 @@ fn distribution(
     args.extend(from_vm.keep);
     before_extra(&mut vm.erl, args);
 
+    policy.ephemeral_listen = role == dist::Role::Node && d.listen_port().is_none();
     if let (dist::Role::Node, Some(port)) = (role, d.listen_port()) {
         if !policy.listen.is_empty() && !policy.listen.contains(&port) {
             policy.listen.push(port);
@@ -1270,6 +1196,27 @@ fn ca_bundle() -> Option<PathBuf> {
         .iter()
         .map(PathBuf::from)
         .find(|p| p.is_file())
+}
+
+/// Refuse mounts that would let the app change what is read-only to it: a read-only mount inside a
+/// read-write one (see `kernel::check_overlaps`), or the runtime's own files (`run.rt`) inside a
+/// directory the app can write.
+fn check_mounts(o: &RunOpts, run: &rundir::RunDir) -> Result<()> {
+    let mut list: Vec<(&str, &Path, bool)> = vec![("/tmp", run.tmp.as_path(), false)];
+    list.extend(o.mounts.iter().map(|(host, guest, ro)| (guest.as_str(), host.as_path(), *ro)));
+    kernel::check_overlaps(&list)?;
+    for (guest, host, _) in list.iter().filter(|(_, _, ro)| !ro) {
+        if hostfs::Id::of_path(host).is_some_and(|id| hostfs::within(&run.rt, &[id])) {
+            bail!(
+                "{guest} mounts {} read-write, and the runtime keeps its own files below it ({}): the app could change them. \
+                 Set TMPDIR to a directory outside {}, or mount a directory at {guest} that does not contain it",
+                host.display(),
+                run.rt.display(),
+                host.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<String, String>) -> Result<i32> {
@@ -1301,11 +1248,11 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     }
     let memory = SharedMemory::new(&engine, mem_ty)?;
 
-    let tmp = private_tmp(o)?;
-    write_overlay(&tmp, app.engine.crypto)?;
+    let run = rundir::create(o.tmp.as_deref(), &writable)?;
+    write_overlay(&run.rt, app.engine.crypto)?;
     let app_backend = match &app.image {
         Image::Packed(bytes) => Backend::Embedded(Arc::new(vfs::RootFs::parse(bytes)?)),
-        Image::Dir(dir) => Backend::Host { path: dir.clone(), ro: true },
+        Image::Dir(dir) => Backend::host(dir, true).with_context(|| format!("opening {}", dir.display()))?,
     };
     let mut read = |file: &str| read_app_file(&app_backend, file);
     let mut vm = vmargs::expand(&erl_args, &mut read)?;
@@ -1325,35 +1272,37 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     // for each run.
     let mut policy = o.policy.clone();
     if m.process.run_priv {
-        let dir = tmp.join(".ampoule/priv");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = run.rt.join("priv");
         std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         policy.exec.priv_dir = Some(dir);
     }
     let mut hosts = o.hosts.clone();
-    let dist_env = distribution(o, m, &app_backend, &mut vm, &mut policy, &mut hosts)?;
+    let dist_env = distribution(o, m, &mut vm, &mut policy, &mut hosts)?;
+    rundir::write_new(&run.rt.join("hosts"), kernel::hosts_text(&hosts).as_bytes())?;
+    check_mounts(o, &run)?;
+    let host = |path: &Path, ro: bool| Backend::host(path, ro).with_context(|| format!("mounting {}", path.display()));
     let crypto = crypto_beams(&app_backend);
     let mut mounts = vec![
         Mount { guest: APP.into(), backend: app_backend },
-        Mount { guest: "/tmp".into(), backend: Backend::Host { path: tmp.clone(), ro: false } },
+        Mount { guest: "/tmp".into(), backend: host(&run.tmp, false)? },
         // The runtime's own files, read-only to the app: the overlay, /etc/hosts' source, the
         // extracted priv/ programs it runs.
-        Mount { guest: "/tmp/.ampoule".into(), backend: Backend::Host { path: tmp.join(".ampoule"), ro: true } },
-        Mount { guest: "/etc/hosts".into(), backend: Backend::Host { path: kernel::hosts_file(&tmp.join(".ampoule"), &hosts)?, ro: true } },
-        Mount { guest: "/dev/null".into(), backend: Backend::Host { path: "/dev/null".into(), ro: false } },
+        Mount { guest: "/tmp/.ampoule".into(), backend: host(&run.rt, true)? },
+        Mount { guest: "/etc/hosts".into(), backend: host(&run.rt.join("hosts"), true)? },
+        Mount { guest: "/dev/null".into(), backend: host(Path::new("/dev/null"), false)? },
         Mount { guest: "/proc".into(), backend: Backend::Proc },
     ];
     for guest in crypto {
-        mounts.push(Mount { guest, backend: Backend::Host { path: tmp.join(".ampoule/crypto.beam"), ro: true } });
+        mounts.push(Mount { guest, backend: host(&run.rt.join("crypto.beam"), true)? });
     }
     if Path::new("/etc/resolv.conf").exists() {
-        mounts.push(Mount { guest: "/etc/resolv.conf".into(), backend: Backend::Host { path: "/etc/resolv.conf".into(), ro: true } });
+        mounts.push(Mount { guest: "/etc/resolv.conf".into(), backend: host(Path::new("/etc/resolv.conf"), true)? });
     }
     if let Some(bundle) = ca_bundle() {
-        mounts.push(Mount { guest: "/etc/ssl/certs/ca-certificates.crt".into(), backend: Backend::Host { path: bundle, ro: true } });
+        mounts.push(Mount { guest: "/etc/ssl/certs/ca-certificates.crt".into(), backend: host(&bundle, true)? });
     }
-    for (host, guest, ro) in &o.mounts {
-        mounts.push(Mount { guest: guest.clone(), backend: Backend::Host { path: host.clone(), ro: *ro } });
+    for (path, guest, ro) in &o.mounts {
+        mounts.push(Mount { guest: guest.clone(), backend: host(path, *ro)? });
     }
     // The programs the app may start, where os:find_executable looks for them.
     mounts.extend(o.policy.exec.mounts(&[APP, "/proc", "/tmp"]));

@@ -32,6 +32,10 @@ defmodule Features.NetworkTest do
     code = "IO.inspect(:gen_tcp.listen(5555, []))"
     assert eval!("app", code) =~ "{:error, :eacces}"
     assert eval!("app", code, ["--listen", "5555"]) =~ "{:ok, "
+    # An ephemeral port is not in the list either; without a list, any port.
+    ephemeral = "IO.inspect(:gen_tcp.listen(0, []))"
+    assert eval!("app", ephemeral) =~ "{:error, :eacces}"
+    assert eval!("bare", ephemeral) =~ "{:ok, "
   end
 
   @tag feature: "dns-hosts"

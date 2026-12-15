@@ -14,7 +14,9 @@ ampoule version
 ```
 
 The [install script](../site/install.sh) finds the machine's OS and CPU, downloads that release's
-archive. It checks it against the release's `SHA256SUMS`, needs no sudo and edits no shell profile. Its settings are environment variables:
+archive. It checks it against the release's `SHA256SUMS`, needs no sudo and edits no shell profile.
+The checksums come from the same release as the archive, so they catch a damaged download but
+cannot vouch for the release itself. Its settings are environment variables:
 
 | Variable | Default | |
 |---|---|---|

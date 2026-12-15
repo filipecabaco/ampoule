@@ -154,29 +154,14 @@ fn dir_from(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     set("HOME").map(|h| PathBuf::from(h).join(".cache/ampoule/native"))
 }
 
-/// The first of `writable` that contains `dir`, symlinks resolved.
+/// The first of `writable` that contains `dir`: compared by identity (see `hostfs::within`), and by
+/// path, symlinks resolved, for one that does not exist yet.
 fn exposed<'a>(dir: &Path, writable: &[&'a Path]) -> Option<&'a Path> {
-    let dir = resolved(dir);
-    writable.iter().copied().find(|w| dir.starts_with(resolved(w)))
-}
-
-/// `p` absolute, with symlinks resolved as far as it exists: the cache directory may not yet.
-fn resolved(p: &Path) -> PathBuf {
-    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let mut missing = Vec::new();
-    let mut at = p.as_path();
-    loop {
-        if let Ok(real) = at.canonicalize() {
-            return missing.iter().rev().fold(real, |path, name| path.join(name));
-        }
-        match (at.parent(), at.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name.to_owned());
-                at = parent;
-            },
-            _ => return p,
-        }
-    }
+    let path = crate::hostfs::resolved(&std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    writable.iter().copied().find(|w| match crate::hostfs::Id::of_path(w) {
+        Some(id) => crate::hostfs::within(dir, &[id]),
+        None => path.starts_with(crate::hostfs::resolved(w)),
+    })
 }
 
 /// The engine whose native code hashes to `digest`, mapped from a file in `dir`, written there
@@ -248,7 +233,7 @@ fn skip(dir: &Path, why: &str, native: Option<Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 /// Makes `dir`, private, when it is missing; says why when it cannot hold engines.
-fn ready(dir: &Path) -> Result<(), String> {
+pub(crate) fn ready(dir: &Path) -> Result<(), String> {
     if std::fs::symlink_metadata(dir).is_err() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("cannot create it ({e})"))?;
         // The umask may have taken the owner's own bits. Only a directory made here is changed:
@@ -295,7 +280,7 @@ fn open_checked(path: &Path, digest: &[u8; 32]) -> Result<Option<File>, String> 
 }
 
 /// Owned by this user, and neither group nor others can write it.
-fn private(m: &std::fs::Metadata) -> bool {
+pub(crate) fn private(m: &std::fs::Metadata) -> bool {
     m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o022 == 0
 }
 

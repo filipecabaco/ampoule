@@ -123,7 +123,7 @@ fn exit(sig: libc::c_int, what: &str) -> ! {
         _ => "signal",
     };
     eprintln!("ampoule: {name}: {what}");
-    // exit(3), not a signal death, so the private /tmp is cleaned up (see main::private_tmp).
+    // exit(3), not a signal death, so the private /tmp is cleaned up (see `rundir`).
     std::process::exit(128 + sig)
 }
 

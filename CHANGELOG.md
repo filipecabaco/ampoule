@@ -15,6 +15,43 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - The compiled-engine cache keys on what the engine was compiled under, so each mode has its own
   entry. The first pack after upgrading compiles the engine again.
+- Distribution needs a cookie from `--cookie-file`, `RELEASE_COOKIE` or `cookie_file` in
+  `[distribution]`. The release's own `releases/COOKIE` is no longer a fallback. Without a
+  cookie, a distributed command stops at start and says how to set one.
+- A read-only mount inside a directory that another mount makes writable is refused at start. The
+  error names the mounts and what to change.
+- When a writable mount (or `--tmp`) contains the system temp directory, as `$PWD` does for an app
+  started from `/tmp`, the run's directory goes in `$XDG_RUNTIME_DIR` or `~/.cache/ampoule/run`
+  instead; with nowhere outside the app's reach, the runtime refuses to start and says so.
+- With `[network] listen` set, a TCP listener on an ephemeral port (port 0) is refused, as one on
+  any port outside the list is. Distribution with `epmd = "host"` and no fixed port still listens
+  on one.
+- With `--listen-host`, a bind to any other address but loopback is refused.
+- The app can no longer change the permissions or times of a mount point, `/dev/null` included:
+  `chmod` and `touch` on one fail with `:eperm`.
+- `--deny-connect` is documented as what it is, a blocklist of exact addresses rather than a
+  firewall.
+
+### Security
+
+- Each run's private directory is now `$TMPDIR/ampoule-<pid>-<random>`, created new with mode 0700
+  and checked to belong to the user, instead of a name derived from the pid alone that could
+  already exist. The app's `/tmp` (`tmp/`) and the runtime's own files (`rt/`, read-only at
+  `/tmp/.ampoule`) are side by side in it, so nothing written in `/tmp` reaches the runtime's
+  files under any spelling of their names, on case-insensitive file systems included. Those files
+  are created new, never through an existing name.
+- Each mount is opened once at start and kept open, and guest paths are walked from it, so
+  renaming or replacing a mount's host path while the app runs does not change what the mount is.
+  A file mount whose name is replaced by a symlink is not followed.
+- On macOS, binding or connecting a unix socket by path no longer races with the app's renames
+  and links in its mounts.
+- Programs the app starts no longer receive the dynamic loader's variables (`LD_*`, `DYLD_*`).
+- Packing leaves the release's `releases/COOKIE` out of the binary.
+- Packing uses `~/.cache/ampoule` only while it is the user's alone (owned by them, not a symlink,
+  writable by nobody else), and checks a kept lean runtime against its `SHA256SUMS` each time it
+  is used.
+- Third-party GitHub Actions are pinned by commit, and release builds leave the build machine's
+  paths out of the binaries.
 
 ## [0.1.21] - 2026-12-14
 
