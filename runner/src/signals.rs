@@ -40,20 +40,27 @@ fn advisory(sig: libc::c_int) -> Option<i32> {
 /// The handled signals, blocked in the calling thread and so in every thread it starts afterwards:
 /// call before the VM's threads exist, so only `spawn`'s thread receives them.
 pub fn block() -> libc::sigset_t {
+    let set = mask(&HANDLED);
+    // A signal whose default is to be ignored is dropped even while blocked on macOS, so sigwait
+    // would never see it: give these a handler, which never runs while they are blocked.
+    for s in [libc::SIGWINCH, libc::SIGCONT] {
+        // SAFETY: installs a handler that does nothing.
+        unsafe { libc::signal(s, never as *const () as libc::sighandler_t) };
+    }
+    set
+}
+
+/// `sigs`, blocked in the calling thread and so in every thread it starts afterwards.
+pub fn mask(sigs: &[libc::c_int]) -> libc::sigset_t {
     // SAFETY: sigset_t is plain data, initialised by sigemptyset before use. Raw libc: rustix
     // offers signal masks only in its unstable runtime module.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
-        for s in HANDLED {
+        for &s in sigs {
             libc::sigaddset(&mut set, s);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        // A signal whose default is to be ignored is dropped even while blocked on macOS, so
-        // sigwait would never see it: give these a handler, which never runs while they are blocked.
-        for s in [libc::SIGWINCH, libc::SIGCONT] {
-            libc::signal(s, never as *const () as libc::sighandler_t);
-        }
         set
     }
 }

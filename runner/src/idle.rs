@@ -324,16 +324,7 @@ fn wait_readable(held: &BTreeMap<u16, OwnedFd>) -> Result<u16> {
 
 /// SIGTERM, SIGINT and SIGQUIT go to the running child; with none running, the supervisor exits.
 fn forward_signals(child_pid: Arc<AtomicI32>, stopping: Arc<AtomicBool>) -> Result<()> {
-    // SAFETY: sigset_t is plain data, initialised by sigemptyset before use. Raw libc: rustix offers
-    // signal masks only in its unstable runtime module.
-    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::sigemptyset(&mut set);
-        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT] {
-            libc::sigaddset(&mut set, s);
-        }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-    }
+    let set = crate::signals::mask(&[libc::SIGTERM, libc::SIGINT, libc::SIGQUIT]);
     std::thread::Builder::new().name("idle-signals".into()).spawn(move || loop {
         let mut sig: libc::c_int = 0;
         // SAFETY: `set` was built above; sigwait writes one int.
