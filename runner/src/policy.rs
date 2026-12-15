@@ -8,12 +8,18 @@ use crate::errno;
 
 #[derive(Clone, Default)]
 pub struct Policy {
-    /// Ports the guest may bind (empty: any). Port 0 (an ephemeral port) is always allowed.
+    /// Ports the guest may bind and listen on (empty: any). Binding port 0 (an ephemeral port) is
+    /// allowed, as clients do, but listening on one is not (see `listening`).
     pub listen: Vec<u16>,
     /// Guest port -> host port for binds.
     pub port_map: Vec<(u16, u16)>,
-    /// Address wildcard binds land on.
+    /// Address wildcard binds land on; the guest may bind no other, but for loopback.
     pub listen_host: Option<IpAddr>,
+    /// Distribution listens on an ephemeral port (epmd on the host, no fixed port): a TCP listen
+    /// on one is allowed even when `listen` is set.
+    pub ephemeral_listen: bool,
+    /// Destinations refused: a blocklist, not a firewall. It matches the address and port a
+    /// connection would reach, so another address of the same host is not refused.
     pub deny_connect: Vec<SocketAddr>,
     pub rewrite_connect: Vec<(SocketAddr, SocketAddr)>,
     /// Host programs the guest may start (empty: none).
@@ -26,6 +32,16 @@ impl Policy {
         let port = addr.port();
         if port != 0 && !self.listen.is_empty() && !self.listen.contains(&port) {
             return Err(errno::ACCES);
+        }
+        if let Some(host) = self.listen_host.filter(|h| !h.is_unspecified()) {
+            let ip = addr.ip();
+            if !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !reached(addr).ip().is_loopback()
+                && reached(SocketAddr::new(ip, 0)) != reached(SocketAddr::new(host, 0))
+            {
+                return Err(errno::ACCES);
+            }
         }
         let host_port = self.port_map.iter().find(|(g, _)| *g == port).map(|(_, h)| *h).unwrap_or(port);
         let ip = match (addr.ip(), self.listen_host) {
@@ -43,6 +59,16 @@ impl Policy {
             (ip, _) => ip,
         };
         Ok(SocketAddr::new(ip, host_port))
+    }
+
+    /// The guest listens on a TCP socket bound at the host address `local` (port 0: not bound yet,
+    /// so an ephemeral one): refused when `listen` is set and does not have the port.
+    pub fn listening(&self, local: SocketAddr) -> Result<(), i32> {
+        let port = self.guest_local(local).port();
+        if self.listen.is_empty() || (port != 0 && self.listen.contains(&port)) || self.ephemeral_listen {
+            return Ok(());
+        }
+        Err(errno::ACCES)
     }
 
     /// A bound host address as the guest should see it (the port it asked for).
@@ -103,6 +129,30 @@ mod tests {
     fn bind_always_allows_an_ephemeral_port() {
         let p = Policy { listen: vec![4000], ..Policy::default() };
         assert_eq!(p.bind(addr("0.0.0.0:0")), Ok(addr("0.0.0.0:0")));
+    }
+
+    #[test]
+    fn listening_on_an_ephemeral_port_needs_it_allowed() {
+        let p = Policy { listen: vec![4000], port_map: vec![(4000, 8080)], ..Policy::default() };
+        assert_eq!(p.listening(addr("0.0.0.0:0")), Err(errno::ACCES));
+        assert_eq!(p.listening(addr("0.0.0.0:51234")), Err(errno::ACCES));
+        assert_eq!(p.listening(addr("0.0.0.0:8080")), Ok(()));
+        assert_eq!(Policy { ephemeral_listen: true, ..p.clone() }.listening(addr("0.0.0.0:51234")), Ok(()));
+        assert_eq!(Policy::default().listening(addr("0.0.0.0:51234")), Ok(()));
+    }
+
+    #[test]
+    fn with_a_listen_host_no_other_address_is_bound() {
+        let p = Policy { listen_host: Some("10.0.0.5".parse().unwrap()), ..Policy::default() };
+        assert_eq!(p.bind(addr("10.0.0.6:4000")), Err(errno::ACCES));
+        assert_eq!(p.bind(addr("[2001:db8::1]:4000")), Err(errno::ACCES));
+        assert_eq!(p.bind(addr("10.0.0.5:4000")), Ok(addr("10.0.0.5:4000")));
+        assert_eq!(p.bind(addr("[::ffff:10.0.0.5]:4000")), Ok(addr("[::ffff:10.0.0.5]:4000")));
+        assert_eq!(p.bind(addr("127.0.0.1:4000")), Ok(addr("127.0.0.1:4000")));
+        assert_eq!(p.bind(addr("[::1]:4000")), Ok(addr("[::1]:4000")));
+        assert_eq!(p.bind(addr("0.0.0.0:0")), Ok(addr("10.0.0.5:0")));
+        // Without one, any address.
+        assert_eq!(Policy::default().bind(addr("10.0.0.6:4000")), Ok(addr("10.0.0.6:4000")));
     }
 
     #[test]

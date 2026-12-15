@@ -178,7 +178,7 @@ fn sha256_file(path: &Path) -> Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(crate::fetch::hex(&h.finalize()))
+    Ok(crate::cache::hex(&h.finalize()))
 }
 
 #[cfg(test)]

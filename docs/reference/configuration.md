@@ -28,7 +28,7 @@ LANG = "C.UTF-8"
 PHX_SERVER = "true"
 
 [network]
-listen = [4000]                  # the only ports the app may bind (default: any)
+listen = [4000]                  # the only ports the app may listen on, not an ephemeral one (default: any)
 port_map = { 4000 = 8080 }       # app port -> host port
 
 [process]
@@ -40,7 +40,7 @@ node = "my_app@10.0.0.5"         # NAME or NAME@HOST; RELEASE_NODE and --node wi
 mode = "name"                    # "name", "sname" or "none" (default: from `node`)
 port = 9100                      # the distribution port
 epmd = "none"                    # "none": peers are on `port`; "host": the host's epmd
-cookie_file = "/run/secrets/erlang-cookie"
+cookie_file = "/run/secrets/erlang-cookie"  # or RELEASE_COOKIE / --cookie-file; one is required
 
 [[mounts]]                       # host paths the app sees
 host = "$PWD"

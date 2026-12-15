@@ -7,15 +7,19 @@
 //!
 //! The host calls start from the directory the resolver opened, not from a path, so a symlink the
 //! guest swaps in meanwhile cannot redirect them. On Linux, bind goes through
-//! /proc/self/fd/<dir>/<name> and connect through an O_PATH fd of the socket file itself. macOS has
-//! neither: there the socket file is checked and then reached by its directory's canonical path,
-//! and a swap in between, inside a mount the guest can write, could still redirect a connect.
+//! /proc/self/fd/<dir>/<name> and connect through an O_PATH fd of the socket file itself.
+//!
+//! macOS has neither, and its `connectat`/`bindat` resolve the final name again, following a
+//! symlink there, so starting from the directory fd would not be enough. There the socket file is
+//! checked (not a symlink, a socket) and then reached by its directory's path while holding
+//! `hostfs::settled`: every guest call that renames, links, symlinks or removes a name in a host
+//! mount waits for it, so what was checked is what the kernel reaches.
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLockWriteGuard};
 
 #[cfg(not(target_os = "linux"))]
 use rustix::fs::AtFlags;
@@ -24,7 +28,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::net::SocketAddrUnix;
 
 use crate::errno;
-use crate::hostfs::HostNode;
+use crate::hostfs::{self, HostNode};
 use crate::kernel::{normalize, Kernel, Node};
 use crate::mem::R;
 
@@ -116,37 +120,43 @@ fn in_dir(dir: &OwnedFd, name: &CStr) -> R<Vec<u8>> {
 
 /// Bind the host socket `sock` at the guest path `guest`.
 pub fn bind(k: &Kernel, sock: BorrowedFd<'_>, guest: &str) -> R<()> {
-    let n = crate::wasi::host_for_write(k, guest, false, false)?;
+    let _settled = held();
+    let n = crate::wasi::host_for_write(k, guest, false)?;
     rustix::net::bind(sock, &host_addr(&in_dir(&n.dir, &n.name)?)?).map_err(errno::rx)?;
     names().entry(sock.as_raw_fd()).or_default().local = Some(guest.to_string());
     Ok(())
+}
+
+/// What keeps a checked name meaning the same file until it is used: on macOS, see the module doc.
+fn held() -> Option<RwLockWriteGuard<'static, ()>> {
+    cfg!(not(target_os = "linux")).then(hostfs::settled)
 }
 
 /// A host address reaching the socket file at the guest path `guest`, and what keeps that address
 /// valid while it is used.
 pub struct Target {
     pub addr: SocketAddrUnix,
-    _held: Option<OwnedFd>,
+    _fd: Option<OwnedFd>,
+    _settled: Option<RwLockWriteGuard<'static, ()>>,
 }
 
 pub fn target(k: &Kernel, guest: &str) -> R<Target> {
+    let settled = held();
     let Node::Host(n) = k.resolve(guest, true)? else { return Err(errno::CONNREFUSED) };
-    let HostNode { dir, name, mount_root, .. } = &n;
-    // Below a mount point the resolver has followed every symlink the guest asked to; a mount
-    // point itself is a path the runtime was given, followed as is.
+    let HostNode { dir, name, .. } = &n;
+    // The resolver has followed every symlink the guest asked to, and a mount point was opened
+    // when the runtime started: the name is never followed again here.
     #[cfg(target_os = "linux")]
     {
-        let nofollow = if *mount_root { OFlags::empty() } else { OFlags::NOFOLLOW };
-        let fd = rustix::fs::openat(dir, name.as_c_str(), OFlags::PATH | OFlags::CLOEXEC | nofollow, Mode::empty()).map_err(errno::rx)?;
+        let fd = rustix::fs::openat(dir, name.as_c_str(), OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty()).map_err(errno::rx)?;
         is_socket(rustix::fs::fstat(&fd).map_err(errno::rx)?)?;
         let addr = host_addr(format!("/proc/self/fd/{}", fd.as_raw_fd()).as_bytes())?;
-        Ok(Target { addr, _held: Some(fd) })
+        Ok(Target { addr, _fd: Some(fd), _settled: settled })
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let flags = if *mount_root { AtFlags::empty() } else { AtFlags::SYMLINK_NOFOLLOW };
-        is_socket(rustix::fs::statat(dir, name.as_c_str(), flags).map_err(errno::rx)?)?;
-        Ok(Target { addr: host_addr(&in_dir(dir, name)?)?, _held: None })
+        is_socket(rustix::fs::statat(dir, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(errno::rx)?)?;
+        Ok(Target { addr: host_addr(&in_dir(dir, name)?)?, _fd: None, _settled: settled })
     }
 }
 

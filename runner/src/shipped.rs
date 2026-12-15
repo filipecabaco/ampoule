@@ -3,10 +3,11 @@
 //! otherwise they run as host programs do (see `spawn`).
 //!
 //! A packed release's files exist only in the embedded image, so the first start of a program from
-//! an app's priv/ extracts that whole directory to the run's private /tmp, under
-//! `.ampoule/priv/<app>-<vsn>/`, with the image's layout and modes: a program that finds files next
-//! to it through its own path finds them there too. Each app's priv/ is extracted once per run. The
-//! guest sees /tmp/.ampoule read-only (see `main::run_vm`), so it cannot change what runs. Only a
+//! an app's priv/ extracts that whole directory to the runtime's own files in the run's directory
+//! (`rt/priv/<app>-<vsn>/`, see `rundir`), with the image's layout and modes: a program that finds
+//! files next to it through its own path finds them there too. Each app's priv/ is extracted once
+//! per run. The guest sees them read-only at /tmp/.ampoule, and its writable /tmp is a sibling
+//! directory, so it cannot change what runs. Only a
 //! path that ends, after symlinks are resolved within the image, at a file below an app's priv/
 //! qualifies. Run from a release directory (`ampoule run`), the files are on the host and run in
 //! place.
@@ -78,7 +79,7 @@ fn extract(k: &Kernel, fs: &RootFs, root: &Path, app: &str) -> R<PathBuf> {
 
 /// `p`, made executable by its owner if the image did not have it so.
 fn executable(p: &Path) -> R<PathBuf> {
-    let io = |e: std::io::Error| errno::from_host(e.raw_os_error().unwrap_or(libc::EIO));
+    let io = |e: std::io::Error| errno::of_io(&e);
     let mode = std::fs::metadata(p).map_err(io)?.permissions().mode() & 0o777;
     if mode & 0o500 != 0o500 {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode | 0o500)).map_err(io)?;

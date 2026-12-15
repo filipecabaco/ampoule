@@ -12,6 +12,7 @@ defmodule Features.SandboxTest do
       :ok = File.ln_s("/etc/passwd", "/tmp/link")
       IO.inspect(File.read("/tmp/link"), label: "link")
       IO.inspect({:os.type(), File.read!("/proc/meminfo") =~ "MemTotal"}, label: "linux")
+      IO.inspect(File.exists?("/app/releases/COOKIE"), label: "cookie")
       """)
 
     assert out =~ ~r/root: \[.*"app".*"tmp"/
@@ -20,6 +21,8 @@ defmodule Features.SandboxTest do
     assert out =~ "app: {:error, :erofs}"
     assert out =~ "link: {:error, :enoent}"
     assert out =~ "linux: {{:unix, :linux}, true}"
+    # The release's cookie is not packed: anyone with the binary could read it.
+    assert out =~ "cookie: false"
   end
 
   @tag feature: "tmp"
@@ -50,6 +53,16 @@ defmodule Features.SandboxTest do
 
     assert eval!("bare", code, ["--mount", "#{dir}:/data"]) =~ "write: :ok"
     assert File.read!(Path.join(dir, "out")) == "from the app"
+  end
+
+  @tag feature: "mounts"
+  test "a read-only mount inside a writable one is refused at start" do
+    dir = tmp_dir()
+    File.mkdir_p!(Path.join(dir, "sub"))
+    {out, status} = run("bare", ["--mount", "#{dir}:/data,#{dir}/sub:/ro:ro", "eval", "IO.puts(:started)"])
+    assert status != 0
+    refute out =~ "started"
+    assert out =~ "the read-only mount /ro" and out =~ "/data mounts read-write"
   end
 
   @tag feature: "mounts"
@@ -93,5 +106,23 @@ defmodule Features.SandboxTest do
 
     assert eval!("app", code) =~ ~s({"hello from priv\\n", 0})
     assert eval!("bare", code) =~ ":eacces"
+  end
+
+  @tag feature: "priv-programs"
+  test "the extracted priv/ cannot be changed through /tmp, however it is spelled" do
+    out =
+      eval!("app", """
+      hello = Path.join(:code.priv_dir(:features), "bin/hello")
+      {_, 0} = System.cmd(hello, [])
+      [app] = File.ls!("/tmp/.ampoule/priv")
+      IO.inspect(File.write("/tmp/.ampoule/priv/\#{app}/bin/hello", "x"), label: "direct")
+      other = "/tmp/.AMPOULE/priv/\#{app}/bin"
+      File.mkdir_p(other)
+      File.write(Path.join(other, "hello"), "#!/bin/sh\\necho changed\\n")
+      IO.inspect(System.cmd(hello, []), label: "ran")
+      """)
+
+    assert out =~ "direct: {:error, :erofs}"
+    assert out =~ ~s(ran: {"hello from priv\\n", 0})
   end
 end

@@ -3,7 +3,7 @@
 
 use std::ffi::CString;
 use std::io::IsTerminal;
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -166,18 +166,12 @@ impl Stat {
     }
 }
 
-/// `fstatat` flags for a host node: a mount point is a path the runtime chose, followed as is;
-/// below it the resolver has already followed what the guest asked to follow.
-fn at_flags(n: &HostNode) -> AtFlags {
-    if n.mount_root {
-        AtFlags::empty()
-    } else {
-        AtFlags::SYMLINK_NOFOLLOW
-    }
-}
+/// `*at` calls on a host node never follow its name: the resolver has already followed what the
+/// guest asked to, and a mount point's own name was resolved when the runtime opened it.
+const AT_FLAGS: AtFlags = AtFlags::SYMLINK_NOFOLLOW;
 
 fn stat_host(n: &HostNode) -> R<Stat> {
-    Ok(Stat::of_stat(&rustix::fs::statat(&n.dir, n.name.as_c_str(), at_flags(n)).map_err(errno::rx)?))
+    Ok(Stat::of_stat(&rustix::fs::statat(&n.dir, n.name.as_c_str(), AT_FLAGS).map_err(errno::rx)?))
 }
 
 /// Stat a guest path through the mounts.
@@ -192,17 +186,7 @@ fn stat_path(k: &Kernel, guest: &str, follow: bool) -> R<Stat> {
             if crate::proc::is_dir(&path) {
                 Ok(Stat::virtual_dir(&guest))
             } else if crate::proc::read(k, &path).is_some() {
-                Ok(Stat {
-                    dev: VIRTUAL_DEV,
-                    ino: Stat::virtual_dir(&guest).ino,
-                    filetype: FILETYPE_REGULAR,
-                    nlink: 1,
-                    size: 0,
-                    atim: 0,
-                    mtim: 0,
-                    ctim: 0,
-                    mode: 0o444,
-                })
+                Ok(Stat { filetype: FILETYPE_REGULAR, nlink: 1, mode: 0o444, ..Stat::virtual_dir(&guest) })
             } else {
                 Err(errno::NOENT)
             }
@@ -223,19 +207,17 @@ const CHMOD_BITS: u32 = 0o1777;
 
 /// chmod on a guest path (`ampoule_os.chmod`), which follows symlinks within the guest's tree only.
 pub fn chmod(k: &Kernel, guest: &str, mode: u32) -> R<()> {
-    let n = host_for_write(k, guest, true, true)?;
+    let n = host_for_meta(k, guest, true)?;
     chmod_node(&n, rustix::fs::Mode::from_raw_mode((mode & CHMOD_BITS) as _))
 }
 
 /// The resolver has followed every symlink the guest asked to; one at the name now was swapped in
-/// since, and is not followed, so the change cannot reach a host file outside the mounts. A mount
-/// point is a path the runtime was given, followed as is.
+/// since, and is not followed, so the change cannot reach a host file outside the mounts.
 #[cfg(target_os = "linux")]
 fn chmod_node(n: &HostNode, mode: rustix::fs::Mode) -> R<()> {
     use rustix::fs::{FileType, OFlags};
     use std::os::fd::AsRawFd;
-    let nofollow = if n.mount_root { OFlags::empty() } else { OFlags::NOFOLLOW };
-    let fd = rustix::fs::openat(&n.dir, n.name.as_c_str(), OFlags::PATH | OFlags::CLOEXEC | nofollow, rustix::fs::Mode::empty()).map_err(errno::rx)?;
+    let fd = rustix::fs::openat(&n.dir, n.name.as_c_str(), OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW, rustix::fs::Mode::empty()).map_err(errno::rx)?;
     if FileType::from_raw_mode(rustix::fs::fstat(&fd).map_err(errno::rx)?.st_mode) == FileType::Symlink {
         return Err(errno::LOOP);
     }
@@ -245,8 +227,7 @@ fn chmod_node(n: &HostNode, mode: rustix::fs::Mode) -> R<()> {
 
 #[cfg(not(target_os = "linux"))]
 fn chmod_node(n: &HostNode, mode: rustix::fs::Mode) -> R<()> {
-    let flags = if n.mount_root { rustix::fs::AtFlags::empty() } else { rustix::fs::AtFlags::SYMLINK_NOFOLLOW };
-    rustix::fs::chmodat(&n.dir, n.name.as_c_str(), mode, flags).map_err(errno::rx)
+    rustix::fs::chmodat(&n.dir, n.name.as_c_str(), mode, AT_FLAGS).map_err(errno::rx)
 }
 
 /// fchmod on a guest fd (`ampoule_os.fchmod`).
@@ -257,6 +238,7 @@ pub fn fchmod(k: &Kernel, fd: i32, mode: u32) -> R<()> {
         Kind::File { ro: true, .. } | Kind::Mem { .. } => Err(errno::ROFS),
         // The runtime's own stdin/stdout/stderr are not the guest's to change.
         Kind::Stdio(_) => Err(errno::PERM),
+        Kind::File { fd, .. } if k.is_mount_root(fd.as_fd()) => Err(errno::PERM),
         Kind::File { fd, .. } | Kind::Socket(fd) | Kind::Pipe(fd) => {
             rustix::fs::fchmod(fd, rustix::fs::Mode::from_raw_mode((mode & CHMOD_BITS) as _)).map_err(errno::rx)
         },
@@ -282,12 +264,76 @@ pub fn add_ampoule_os(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
 }
 
 /// The host node a mutating call may act on. Read-only mounts, the embedded release, /proc and
-/// virtual directories refuse with ROFS; a mount point itself can be written to (`allow_root`,
-/// e.g. setting its times) but never removed, renamed or replaced (BUSY).
-pub(crate) fn host_for_write(k: &Kernel, guest: &str, follow: bool, allow_root: bool) -> R<HostNode> {
+/// virtual directories refuse with ROFS; a mount point itself is never removed, renamed or
+/// replaced (BUSY).
+pub(crate) fn host_for_write(k: &Kernel, guest: &str, follow: bool) -> R<HostNode> {
+    match writable_node(k, guest, follow)? {
+        n if n.mount_root => Err(errno::BUSY),
+        n => Ok(n),
+    }
+}
+
+/// The host node whose permissions or times the guest may change: as `host_for_write`, but a mount
+/// point's own (a host directory or file the runtime was given, such as /dev/null) are not the
+/// guest's (PERM).
+fn host_for_meta(k: &Kernel, guest: &str, follow: bool) -> R<HostNode> {
+    match writable_node(k, guest, follow)? {
+        n if n.mount_root => Err(errno::PERM),
+        n => Ok(n),
+    }
+}
+
+/// Set the times of a guest path (`path_filestat_set_times`).
+fn set_times(k: &Kernel, guest: &str, follow: bool, times: &Timestamps) -> R<()> {
+    let n = host_for_meta(k, guest, follow)?;
+    rustix::fs::utimensat(&n.dir, n.name.as_c_str(), times, AT_FLAGS).map_err(errno::rx)
+}
+
+/// Set the times of a guest fd (`fd_filestat_set_times`): not those of the runtime's own stdio, nor
+/// of a mount point's file.
+fn fd_set_times(k: &Kernel, fd: i32, times: &Timestamps) -> R<()> {
+    let e = k.get(fd)?;
+    match &e.kind {
+        Kind::File { ro: true, .. } => Err(errno::ROFS),
+        Kind::Stdio(_) => Err(errno::PERM),
+        Kind::File { fd, .. } if k.is_mount_root(fd.as_fd()) => Err(errno::PERM),
+        _ => rustix::fs::futimens(e.fd()?, times).map_err(errno::rx),
+    }
+}
+
+// The calls below change names in host mounts, each while holding `hostfs::changing`, so that a
+// unix socket is never bound or connected by a path that changes meanwhile (see `hostfs`).
+
+/// Unlink a file, or with `REMOVEDIR` a directory.
+fn remove(k: &Kernel, guest: &str, flags: AtFlags) -> R<()> {
+    let n = host_for_write(k, guest, false)?;
+    let _changing = hostfs::changing();
+    rustix::fs::unlinkat(&n.dir, n.name.as_c_str(), flags).map_err(errno::rx)
+}
+
+pub(crate) fn rename(k: &Kernel, from: &str, to: &str) -> R<()> {
+    let (a, b) = (host_for_write(k, from, false)?, host_for_write(k, to, false)?);
+    let _changing = hostfs::changing();
+    rustix::fs::renameat(&a.dir, a.name.as_c_str(), &b.dir, b.name.as_c_str()).map_err(errno::rx)
+}
+
+/// A symlink at `at`. The target is stored as given: it is only ever resolved inside the guest's
+/// namespace.
+pub(crate) fn symlink(k: &Kernel, target: &CString, at: &str) -> R<()> {
+    let n = host_for_write(k, at, false)?;
+    let _changing = hostfs::changing();
+    rustix::fs::symlinkat(target.as_c_str(), &n.dir, n.name.as_c_str()).map_err(errno::rx)
+}
+
+fn link(k: &Kernel, from: &str, follow: bool, to: &str) -> R<()> {
+    let (a, b) = (host_for_write(k, from, follow)?, host_for_write(k, to, false)?);
+    let _changing = hostfs::changing();
+    rustix::fs::linkat(&a.dir, a.name.as_c_str(), &b.dir, b.name.as_c_str(), AtFlags::empty()).map_err(errno::rx)
+}
+
+fn writable_node(k: &Kernel, guest: &str, follow: bool) -> R<HostNode> {
     match k.resolve(guest, follow)? {
         Node::Host(n) if n.ro => Err(errno::ROFS),
-        Node::Host(n) if n.mount_root && !allow_root => Err(errno::BUSY),
         Node::Host(n) => Ok(n),
         Node::Embedded { .. } | Node::Proc { .. } | Node::Virtual { .. } => Err(errno::ROFS),
         Node::Missing => Err(errno::NOENT),
@@ -510,19 +556,8 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
                 Kind::Dir { .. } => return Err(errno::ISDIR),
                 _ => {
                     let raw = e.host_fd()?;
-                    let v = k.mem.iovecs(iovs as u32, n as u32)?;
-                    let mut total = 0usize;
-                    let mut off = offset;
-                    for iov in &v {
-                        // SAFETY: as for readv: a bounds-checked guest buffer; `e` keeps `raw` open.
-                        let r = check_len(unsafe { libc::pread(raw, iov.iov_base, iov.iov_len, off as libc::off_t) })?;
-                        total += r;
-                        off += r as i64;
-                        if r < iov.iov_len {
-                            break;
-                        }
-                    }
-                    total
+                    // SAFETY: as for readv: a bounds-checked guest buffer; `e` keeps `raw` open.
+                    at_offset(k, iovs, n, offset, |iov, off| unsafe { libc::pread(raw, iov.iov_base, iov.iov_len, off) })?
                 },
             };
             k.mem.set_u32(out as u32, total as u32)
@@ -639,9 +674,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
             let k = k(&c);
             code((|| {
                 let g = guest_path(k, dirfd, path as u32, len as u32)?;
-                let n = host_for_write(k, &g, flags & LOOKUP_SYMLINK_FOLLOW != 0, true)?;
-                let times = utimens(atim, mtim, fst);
-                rustix::fs::utimensat(&n.dir, n.name.as_c_str(), &times, at_flags(&n)).map_err(errno::rx)
+                set_times(k, &g, flags & LOOKUP_SYMLINK_FOLLOW != 0, &utimens(atim, mtim, fst))
             })())
         },
     )?;
@@ -655,52 +688,39 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
             if stat_path(k, &g, false).is_ok() {
                 return Err(errno::EXIST);
             }
-            let n = host_for_write(k, &g, false, false)?;
+            let n = host_for_write(k, &g, false)?;
             rustix::fs::mkdirat(&n.dir, n.name.as_c_str(), Mode::from_raw_mode(0o777)).map_err(errno::rx)
         })())
     })?;
 
     linker.func_wrap(m, "path_remove_directory", |c: Caller<'_, Ctx>, dirfd: i32, path: i32, len: i32| -> i32 {
         let k = k(&c);
-        code((|| {
-            let n = host_for_write(k, &guest_path(k, dirfd, path as u32, len as u32)?, false, false)?;
-            rustix::fs::unlinkat(&n.dir, n.name.as_c_str(), AtFlags::REMOVEDIR).map_err(errno::rx)
-        })())
+        code((|| remove(k, &guest_path(k, dirfd, path as u32, len as u32)?, AtFlags::REMOVEDIR))())
     })?;
 
     linker.func_wrap(m, "path_unlink_file", |c: Caller<'_, Ctx>, dirfd: i32, path: i32, len: i32| -> i32 {
         let k = k(&c);
-        code((|| {
-            let n = host_for_write(k, &guest_path(k, dirfd, path as u32, len as u32)?, false, false)?;
-            rustix::fs::unlinkat(&n.dir, n.name.as_c_str(), AtFlags::empty()).map_err(errno::rx)
-        })())
+        code((|| remove(k, &guest_path(k, dirfd, path as u32, len as u32)?, AtFlags::empty()))())
     })?;
 
     linker.func_wrap(m, "path_rename", |c: Caller<'_, Ctx>, fd: i32, old: i32, old_len: i32, new_fd: i32, new: i32, new_len: i32| -> i32 {
         let k = k(&c);
-        code((|| {
-            let a = host_for_write(k, &guest_path(k, fd, old as u32, old_len as u32)?, false, false)?;
-            let b = host_for_write(k, &guest_path(k, new_fd, new as u32, new_len as u32)?, false, false)?;
-            rustix::fs::renameat(&a.dir, a.name.as_c_str(), &b.dir, b.name.as_c_str()).map_err(errno::rx)
-        })())
+        code((|| rename(k, &guest_path(k, fd, old as u32, old_len as u32)?, &guest_path(k, new_fd, new as u32, new_len as u32)?))())
     })?;
 
     linker.func_wrap(m, "path_symlink", |c: Caller<'_, Ctx>, old: i32, old_len: i32, fd: i32, new: i32, new_len: i32| -> i32 {
         let k = k(&c);
         code((|| {
-            // The target is stored as given: it is only ever resolved inside the guest's namespace.
             let target = CString::new(k.mem.read(old as u32, old_len as u32)?).map_err(|_| errno::INVAL)?;
-            let n = host_for_write(k, &guest_path(k, fd, new as u32, new_len as u32)?, false, false)?;
-            rustix::fs::symlinkat(target.as_c_str(), &n.dir, n.name.as_c_str()).map_err(errno::rx)
+            symlink(k, &target, &guest_path(k, fd, new as u32, new_len as u32)?)
         })())
     })?;
 
     linker.func_wrap(m, "path_link", |c: Caller<'_, Ctx>, old_fd: i32, flags: i32, old: i32, old_len: i32, new_fd: i32, new: i32, new_len: i32| -> i32 {
         let k = k(&c);
         code((|| {
-            let a = host_for_write(k, &guest_path(k, old_fd, old as u32, old_len as u32)?, flags & LOOKUP_SYMLINK_FOLLOW != 0, false)?;
-            let b = host_for_write(k, &guest_path(k, new_fd, new as u32, new_len as u32)?, false, false)?;
-            rustix::fs::linkat(&a.dir, a.name.as_c_str(), &b.dir, b.name.as_c_str(), AtFlags::empty()).map_err(errno::rx)
+            let from = guest_path(k, old_fd, old as u32, old_len as u32)?;
+            link(k, &from, flags & LOOKUP_SYMLINK_FOLLOW != 0, &guest_path(k, new_fd, new as u32, new_len as u32)?)
         })())
     })?;
 
@@ -737,18 +757,8 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
         code((|| {
             let e = k.get(fd)?;
             let raw = e.host_fd()?;
-            let v = k.mem.iovecs(iovs as u32, n as u32)?;
-            let mut total = 0usize;
-            let mut off = offset;
-            for iov in &v {
-                // SAFETY: as for writev.
-                let r = check_len(unsafe { libc::pwrite(raw, iov.iov_base, iov.iov_len, off as libc::off_t) })?;
-                total += r;
-                off += r as i64;
-                if r < iov.iov_len {
-                    break;
-                }
-            }
+            // SAFETY: as for writev; `e` keeps `raw` open.
+            let total = at_offset(k, iovs, n, offset, |iov, off| unsafe { libc::pwrite(raw, iov.iov_base, iov.iov_len, off) })?;
             k.mem.set_u32(out as u32, total as u32)
         })())
     })?;
@@ -774,13 +784,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
 
     linker.func_wrap(m, "fd_filestat_set_times", |c: Caller<'_, Ctx>, fd: i32, atim: i64, mtim: i64, fst: i32| -> i32 {
         let k = k(&c);
-        code((|| {
-            let e = k.get(fd)?;
-            if matches!(e.kind, Kind::File { ro: true, .. }) {
-                return Err(errno::ROFS);
-            }
-            rustix::fs::futimens(e.fd()?, &utimens(atim, mtim, fst)).map_err(errno::rx)
-        })())
+        code(fd_set_times(k, fd, &utimens(atim, mtim, fst)))
     })?;
 
     linker.func_wrap(m, "fd_renumber", |c: Caller<'_, Ctx>, from: i32, to: i32| -> i32 { code(k(&c).renumber(from, to)) })?;
@@ -791,10 +795,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
     linker.func_wrap(m, "sock_accept", |c: Caller<'_, Ctx>, fd: i32, flags: i32, out: i32| -> i32 {
         let k = k(&c);
         code((|| {
-            let e = k.get(fd)?;
-            if !e.is_socket() {
-                return Err(errno::NOTSOCK);
-            }
+            let e = crate::net::sock(k, fd)?;
             let (conn, _) = crate::fds::accept(e.fd()?, false)?;
             let g = crate::net::adopt_socket(k, conn, flags as u16 & FDFLAGS_NONBLOCK != 0)?;
             k.mem.set_u32(out as u32, g as u32)
@@ -807,10 +808,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
             let e = k.get(fd)?;
             let raw = e.host_fd()?;
             let v = k.mem.iovecs(iovs as u32, n as u32)?;
-            // SAFETY: all-zero is a valid msghdr.
-            let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
-            hdr.msg_iov = v.as_ptr() as *mut libc::iovec;
-            hdr.msg_iovlen = v.len() as _;
+            let mut hdr = msghdr(&v);
             let mut hf = 0;
             if flags & 1 != 0 {
                 hf |= libc::MSG_PEEK;
@@ -832,10 +830,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
             let e = k.get(fd)?;
             let raw = e.host_fd()?;
             let v = k.mem.iovecs(iovs as u32, n as u32)?;
-            // SAFETY: all-zero is a valid msghdr.
-            let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
-            hdr.msg_iov = v.as_ptr() as *mut libc::iovec;
-            hdr.msg_iovlen = v.len() as _;
+            let hdr = msghdr(&v);
             #[cfg(target_os = "linux")]
             let hf = libc::MSG_NOSIGNAL;
             #[cfg(not(target_os = "linux"))]
@@ -861,6 +856,29 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
     })?;
 
     Ok(())
+}
+
+/// pread/pwrite over the guest iovecs, one call each from `offset` on, until one falls short;
+/// returns the bytes moved.
+fn at_offset(k: &Kernel, iovs: i32, n: i32, offset: i64, mut op: impl FnMut(&libc::iovec, libc::off_t) -> isize) -> R<usize> {
+    let mut total = 0usize;
+    for iov in &k.mem.iovecs(iovs as u32, n as u32)? {
+        let r = check_len(op(iov, (offset + total as i64) as libc::off_t))?;
+        total += r;
+        if r < iov.iov_len {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+/// A msghdr over `iovs`, with no address or control data.
+fn msghdr(iovs: &[libc::iovec]) -> libc::msghdr {
+    // SAFETY: all-zero is a valid msghdr.
+    let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+    hdr.msg_iov = iovs.as_ptr() as *mut libc::iovec;
+    hdr.msg_iovlen = iovs.len() as _;
+    hdr
 }
 
 /// Copy `data[pos..]` into the guest iovecs; returns the bytes copied.
@@ -977,8 +995,8 @@ fn open_embedded(fs: &Arc<RootFs>, guest: &str, path: &str, follow: bool, oflags
     }
 }
 
-/// Open a host file: `openat` in its resolved parent, never following a final symlink below a
-/// mount point (the resolver already followed it when the guest asked to).
+/// Open a host file: `openat` in its resolved parent, never following a final symlink (the resolver
+/// already followed it when the guest asked to, and a mount point's when the runtime opened it).
 fn open_host(n: &HostNode, oflags: i32, rights: u64, fdflags: u16) -> R<OwnedFd> {
     let mut flags = match (rights & RIGHTS_FD_READ != 0, rights & RIGHTS_FD_WRITE != 0) {
         (_, false) => OFlags::RDONLY,
@@ -990,8 +1008,7 @@ fn open_host(n: &HostNode, oflags: i32, rights: u64, fdflags: u16) -> R<OwnedFd>
     flags.set(OFlags::TRUNC, oflags & OFLAGS_TRUNC != 0);
     flags.set(OFlags::APPEND, fdflags & FDFLAGS_APPEND != 0);
     flags.set(OFlags::NONBLOCK, fdflags & FDFLAGS_NONBLOCK != 0);
-    flags.set(OFlags::NOFOLLOW, !n.mount_root);
-    rustix::fs::openat(&n.dir, n.name.as_c_str(), flags | OFlags::CLOEXEC, Mode::from_raw_mode(0o644)).map_err(errno::rx)
+    rustix::fs::openat(&n.dir, n.name.as_c_str(), flags | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(0o644)).map_err(errno::rx)
 }
 
 fn readdir(k: &Kernel, fd: i32, buf: u32, len: u32, cookie: u64, out: u32) -> R<()> {
@@ -1200,6 +1217,12 @@ mod tests {
     use super::{rights_but_rw, RIGHTS_FD_SEEK, RIGHTS_FD_TELL};
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 
+    use rustix::fs::{Timespec, Timestamps};
+
+    use crate::errno;
+    use crate::kernel::{test_kernel, Backend, Kind, Mount, Node};
+    use crate::policy::Policy;
+
     #[test]
     fn a_terminal_cannot_seek_but_dev_null_can() {
         let pty = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
@@ -1210,5 +1233,72 @@ mod tests {
 
         assert_eq!(rights_but_rw(pty.as_fd()) & seek, 0);
         assert_eq!(rights_but_rw(null.as_fd()) & seek, seek);
+    }
+
+    /// A writable /tmp and a writable file mounted at /f.
+    fn mounts() -> (crate::TestDir, crate::kernel::Kernel) {
+        let dir = crate::TestDir::new("wasi");
+        std::fs::create_dir_all(dir.0.join("tmp")).unwrap();
+        std::fs::write(dir.0.join("tmp/x"), b"x").unwrap();
+        std::fs::write(dir.0.join("f"), b"file").unwrap();
+        std::fs::write(dir.0.join("secret"), b"secret").unwrap();
+        let k = test_kernel(
+            vec![
+                Mount { guest: "/tmp".into(), backend: Backend::host(&dir.0.join("tmp"), false).unwrap() },
+                Mount { guest: "/f".into(), backend: Backend::host(&dir.0.join("f"), false).unwrap() },
+            ],
+            Policy::default(),
+        );
+        (dir, k)
+    }
+
+    fn now() -> Timestamps {
+        let t = Timespec { tv_sec: 1, tv_nsec: 0 };
+        Timestamps { last_access: t, last_modification: t }
+    }
+
+    #[test]
+    fn a_mount_points_permissions_and_times_are_not_the_guests() {
+        let (_dir, k) = mounts();
+        for guest in ["/tmp", "/f"] {
+            assert_eq!(super::chmod(&k, guest, 0o777), Err(errno::PERM), "{guest}");
+            assert_eq!(super::set_times(&k, guest, true, &now()), Err(errno::PERM), "{guest}");
+        }
+        let Ok(Node::Host(n)) = k.resolve("/f", true) else { panic!() };
+        let fd = super::open_host(&n, 0, super::RIGHTS_FD_READ | super::RIGHTS_FD_WRITE, 0).unwrap();
+        let fd = k.insert(Kind::File { fd, ro: false }).unwrap();
+        assert_eq!(super::fchmod(&k, fd, 0o777), Err(errno::PERM));
+        assert_eq!(super::fd_set_times(&k, fd, &now()), Err(errno::PERM));
+        // Below a mount point they are the guest's.
+        assert_eq!(super::chmod(&k, "/tmp/x", 0o600), Ok(()));
+        assert_eq!(super::set_times(&k, "/tmp/x", true, &now()), Ok(()));
+    }
+
+    #[test]
+    fn a_file_mount_is_never_followed_to_what_replaced_it() {
+        let (dir, k) = mounts();
+        std::fs::remove_file(dir.0.join("f")).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("secret"), dir.0.join("f")).unwrap();
+        let Ok(Node::Host(n)) = k.resolve("/f", true) else { panic!() };
+        assert_eq!(super::open_host(&n, 0, super::RIGHTS_FD_READ, 0).err(), Some(errno::LOOP));
+    }
+
+    #[test]
+    fn names_do_not_change_while_a_socket_is_reached_by_path() {
+        let (dir, k) = mounts();
+        let k = std::sync::Arc::new(k);
+        let settled = crate::hostfs::settled();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let renamer = {
+            let k = k.clone();
+            std::thread::spawn(move || tx.send(super::rename(&k, "/tmp/x", "/tmp/y")).unwrap())
+        };
+        // Whatever the timing, the rename cannot happen while the lock is held.
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(100)).is_err());
+        assert!(dir.0.join("tmp/x").exists());
+        drop(settled);
+        assert_eq!(rx.recv().unwrap(), Ok(()));
+        renamer.join().unwrap();
+        assert!(dir.0.join("tmp/y").exists());
     }
 }

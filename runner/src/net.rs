@@ -45,7 +45,7 @@ pub(crate) fn ret(r: R<i32>) -> i32 {
 }
 
 /// The socket at guest `fd`: its entry, which keeps the host fd open while held.
-fn sock(k: &Kernel, fd: i32) -> R<Arc<Entry>> {
+pub(crate) fn sock(k: &Kernel, fd: i32) -> R<Arc<Entry>> {
     let e = k.get(fd)?;
     if !e.is_socket() {
         return Err(errno::NOTSOCK);
@@ -327,6 +327,10 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
         let k = k(&c);
         ret(sock(k, fd).and_then(|e| {
             let s = e.fd()?;
+            // A unix socket has no port; an IP one listens only on a port the policy allows.
+            if let Ok(local) = SocketAddr::try_from(rustix::net::getsockname(s).map_err(errno::rx)?) {
+                k.policy.listening(local)?;
+            }
             rustix::net::listen(s, backlog).map_err(errno::rx)?;
             crate::idle::listening(s);
             Ok(0)

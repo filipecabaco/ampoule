@@ -730,6 +730,17 @@ pub fn precompile(wasm: &[u8], target: &str) -> Result<Vec<u8>> {
     crate::engine_target::precompile(wasm, triple(target)?).map_err(|e| anyhow::anyhow!("precompiling the engine for {target}: {e:?}"))
 }
 
+/// What code compiled for `target` is compiled under (`engine_target::compatibility`).
+#[cfg(feature = "compiler")]
+pub fn compatibility(target: &str) -> Result<[u8; 32]> {
+    crate::engine_target::compatibility(triple(target)?).map_err(|e| anyhow::anyhow!("configuring the compiler for {target}: {e:?}"))
+}
+
+#[cfg(not(feature = "compiler"))]
+pub fn compatibility(target: &str) -> Result<[u8; 32]> {
+    bail!("this ampoule cannot compile for {target}: it was built without the `compiler` feature; pack with a release's `ampoule`")
+}
+
 #[cfg(not(feature = "compiler"))]
 pub fn precompile(_wasm: &[u8], target: &str) -> Result<Vec<u8>> {
     bail!("this ampoule cannot precompile an engine for {target}: it was built without the `compiler` feature; pack with a release's `ampoule`")

@@ -75,8 +75,16 @@ defmodule Smoke do
     assert(reply == "ok olá\n", "unexpected reply #{inspect(reply)}")
     :gen_tcp.close(sock)
 
-    guest_tmp = Path.join(System.tmp_dir!(), "ampoule-#{pid}")
-    assert(File.dir?(guest_tmp), "no private /tmp at #{guest_tmp}")
+    # The run's directory: `ampoule-<pid>-<random>`, private, with the guest's /tmp in it.
+    guest_tmp =
+      case Path.wildcard(Path.join(System.tmp_dir!(), "ampoule-#{pid}-*")) do
+        [dir] -> dir
+        found -> fail("expected one run directory for pid #{pid}, found #{inspect(found)}")
+      end
+
+    assert(File.dir?(Path.join(guest_tmp, "tmp")) and File.dir?(Path.join(guest_tmp, "rt")), "no tmp/ and rt/ in #{guest_tmp}")
+    %File.Stat{mode: mode} = File.lstat!(guest_tmp)
+    assert(Bitwise.band(mode, 0o077) == 0, "#{guest_tmp} is not private (mode #{Integer.to_string(mode, 8)})")
 
     System.cmd("kill", ["-TERM", pid])
     status = receive do: ({^port, {:exit_status, s}} -> s), after: (35_000 -> fail("still running 35s after SIGTERM"))

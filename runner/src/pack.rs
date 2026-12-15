@@ -334,7 +334,9 @@ fn dropped(parent: &str, path: &str, name: &str, ext: &str, is_dir: bool) -> boo
             || (parent.starts_with("/erts-") && parent.matches('/').count() == 1 && name != "bin")
             || (parent.starts_with("/erts-") && parent.ends_with("/bin"));
     }
-    if parent.starts_with("/erts-") {
+    // The release's distribution cookie: anyone with the binary could read it, and the runtime
+    // never uses it (see `dist::Dist::cookie`).
+    if parent.starts_with("/erts-") || path == "/releases/COOKIE" {
         return true;
     }
     // Scripts in an app's priv/ are programs it runs (see `shipped`).
@@ -460,6 +462,12 @@ mod tests {
     #[test]
     fn dropped_prunes_sources_but_not_ebin() {
         assert_eq!((dropped("/lib/x-1", "/lib/x-1/src", "src", "", true), dropped("/lib/x-1", "/lib/x-1/ebin", "ebin", "", true)), (true, false));
+    }
+
+    #[test]
+    fn the_release_cookie_is_not_packed() {
+        assert!(dropped("/releases", "/releases/COOKIE", "COOKIE", "", false));
+        assert!(!dropped("/releases/0.1.0", "/releases/0.1.0/COOKIE", "COOKIE", "", false));
     }
 
     #[test]

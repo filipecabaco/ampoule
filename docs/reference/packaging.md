@@ -37,6 +37,13 @@ compiles that engine for the target the first time, which takes a few seconds, a
 `~/.cache/ampoule/compiled/` (`AMPOULE_NO_CACHE=1` does not). The packed app carries that engine
 only. `pack` refuses a release built with any other OTP major.
 
+What packing keeps in `~/.cache/ampoule` ends up in packed apps, so it is used only while it is the
+user's alone: each directory and file owned by the user running `ampoule`, not a symlink, and
+writable by nobody else. Missing directories are created with mode 0700. One that fails the check
+is left alone, with a message, and the engine is compiled or linked again. Any process running as
+that user can still change the cache, so never mount it, or a directory containing it, read-write
+into an app.
+
 ## The lean runtime
 
 Packed apps start from the lean runtime: `ampoule` without the engines and the Cranelift compiler,
@@ -57,8 +64,12 @@ ampoule release --target x86_64-linux
 When `ampoule-x86_64-linux` is not next to `ampoule`, packing downloads it from `ampoule`'s own
 release (`v<version>`, never `latest`, so the versions always match), checks it against that
 release's `SHA256SUMS`, and keeps it in `~/.cache/ampoule/runtimes/<version>/` (under
-`$XDG_CACHE_HOME` when that is set) for the next pack. The download uses `curl`. A file that does
-not match its checksum is refused and not kept. `AMPOULE_NO_FETCH=1` turns this download off, and those for NIFs and iOS too;
+`$XDG_CACHE_HOME` when that is set) for the next pack, with the `SHA256SUMS` it was checked
+against. Each later pack checks the kept copy against it again, and downloads it again when it no
+longer matches. The download uses `curl`. A file that does not match its checksum is refused and
+not kept. `SHA256SUMS` comes from the same release as the file it lists, so it catches a damaged
+or partial download, not a release whose files were replaced together: for that, compare a
+release's checksums with those published with its tag. `AMPOULE_NO_FETCH=1` turns this download off, and those for NIFs and iOS too;
 `AMPOULE_RELEASES=URL` downloads from a mirror laid out as `URL/v<version>/ampoule-<target>` with
 its `SHA256SUMS`.
 

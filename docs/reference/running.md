@@ -33,13 +33,13 @@ the command.
 
 | Flag | Variable | |
 |---|---|---|
-| `--listen PORTS` | `AMPOULE_LISTEN` | ports the app may bind, e.g. `4000,4001` (default: any) |
+| `--listen PORTS` | `AMPOULE_LISTEN` | ports the app may listen on, e.g. `4000,4001`, an ephemeral port excluded (default: any) |
 | `--port-map G:H,...` | `AMPOULE_PORT_MAP` | bind app port `G` as host port `H` |
-| `--listen-host IP` | `AMPOULE_LISTEN_HOST` | the address wildcard binds (`0.0.0.0`) land on |
+| `--listen-host IP` | `AMPOULE_LISTEN_HOST` | the address wildcard binds (`0.0.0.0`) land on; binds to other addresses but loopback are refused |
 | `--host NAME=IP,...` | `AMPOULE_HOSTS` | extra `/etc/hosts` entries |
 | `--rewrite-connect A=B` | `AMPOULE_REWRITE` | send connections for `A` (ip:port) to `B` |
-| `--deny-connect ADDR` | `AMPOULE_DENY` | refuse connections to `ADDR` (ip:port) |
-| `--mount H:G[:ro],...` | `AMPOULE_MOUNTS` | expose host path `H` at guest path `G` (replaces `[[mounts]]`) |
+| `--deny-connect ADDR` | `AMPOULE_DENY` | refuse connections to `ADDR` (ip:port); a blocklist, not a firewall (see [The network policy](sandbox.md#the-network-policy)) |
+| `--mount H:G[:ro],...` | `AMPOULE_MOUNTS` | expose host path `H` at guest path `G` (replaces `[[mounts]]`); a read-only mount inside a writable one is refused |
 | `--allow-exec PROGS` | `AMPOULE_ALLOW_EXEC` | host programs the app may start, e.g. `git,/bin/sh`, or `*` for everything on `PATH` (replaces `[process] allow`; see [Host programs](sandbox.md#host-programs)) |
 | `--memory-max SIZE` | `AMPOULE_MEMORY_MAX` | cap the VM's memory, e.g. `512M`, `2G` |
 | `--schedulers N` | `AMPOULE_SCHEDULERS` | scheduler threads (default: `+S` in the VM flags, else host cores) |
@@ -53,8 +53,8 @@ the command.
 | `--distribution MODE` | `RELEASE_DISTRIBUTION` | `name`, `sname` or `none` (default: `none`, or what `--node` implies) |
 | `--dist-port PORT` | `AMPOULE_DIST_PORT` | the distribution port; without epmd, every node's (default: 9100) |
 | `--epmd MODE` | `AMPOULE_EPMD` | `none`: peers are on the distribution port (default); `host`: register with the host's epmd |
-| `--cookie-file FILE` | `AMPOULE_COOKIE_FILE` | the distribution cookie (default: `RELEASE_COOKIE`, else the release's own) |
-| `--tmp DIR` | `AMPOULE_TMP` | host directory behind `/tmp` (default: a private one) |
+| `--cookie-file FILE` | `AMPOULE_COOKIE_FILE` | the distribution cookie (default: `RELEASE_COOKIE`, else `cookie_file` in `ampoule.toml`; one is required) |
+| `--tmp DIR` | `AMPOULE_TMP` | host directory behind `/tmp` (default: a private one; see [The run's directory](sandbox.md#the-runs-directory)) |
 | | `AMPOULE_CA_BUNDLE` | CA certificates file (default: the host's) |
 | `--native-cache WHERE` | `AMPOULE_NATIVE_CACHE` | where the compiled engine is kept between starts: `auto` (default), `off`, or a directory (see [The engine cache](runtime.md#the-engine-cache)) |
 | `--env KEY=VALUE` | | set an app environment variable |
@@ -118,4 +118,5 @@ reaches `prim_tty` as SIGWINCH.
 `AMPOULE_TRACE=1` logs path resolution, `poll_oneoff` calls, refused host programs and the
 distribution setup to stderr. `AMPOULE_ENGINE=path/to/beam.wasm` runs a different,
 non-precompiled engine. A VM that crashes leaves `erl_crash.dump` in its private `/tmp`, and the
-runtime prints that directory's path and keeps it.
+runtime prints the dump's path and keeps the run's directory (see [The run's
+directory](sandbox.md#the-runs-directory)).

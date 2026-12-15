@@ -142,12 +142,13 @@ publishes a GitHub release with:
 
 | Module | |
 |---|---|
-| `main.rs` | the packaging CLI and the app entry point: options, release arguments, VM start, private `/tmp` |
+| `main.rs` | the packaging CLI and the app entry point: options, release arguments, VM start, the mounts |
+| `rundir.rs` | the run's private directory: the app's `/tmp`, the runtime's own files, and removing both |
 | `pack.rs` | release pruning, `.beam` stripping, rootfs image, payload layout |
 | `nif.rs` | rebuilding NIFs for wasm (Mix and cargo) and relinking the engine |
 | `toolchain.rs` | wasi-sdk and kit discovery, and the `ampoule-cc`/`c++` compiler wrapper |
 | `config.rs` | `ampoule.toml` and the embedded manifest |
-| `cache.rs` | relinked NIF engines kept between packs, under a hash of what the link reads |
+| `cache.rs` | engines kept between packs (relinked with NIFs, or compiled for a target), only in a cache that is the user's alone |
 | `fetch.rs` | the lean runtime of another target, downloaded from the same release when packing needs it |
 | `ios.rs` | `--target ios`: a release and ERTS for an iPhone or iPad app |
 | `dist.rs` | Erlang distribution: node name, cookie, epmd or a fixed port, and the `remote`/`rpc` client |

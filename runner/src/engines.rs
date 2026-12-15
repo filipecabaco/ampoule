@@ -58,7 +58,8 @@ impl Source {
     /// The engine compiled for `target`, as `nif::precompile` makes it. Kept in the cache, since it
     /// takes a few seconds.
     pub fn native(&self, target: &str) -> Result<Vec<u8>> {
-        let cached = cache::native_dir().map(|dir| cache::native_key(self.otp, target).map(|key| (dir, key))).transpose()?;
+        let cached =
+            cache::native_dir().map(|dir| cache::native_key(self.otp, target, &crate::nif::compatibility(target)?).map(|key| (dir, key))).transpose()?;
         if let Some(native) = cached.as_ref().and_then(|(dir, key)| cache::get_native(dir, key)) {
             return Ok(native);
         }

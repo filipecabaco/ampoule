@@ -127,10 +127,7 @@ pub fn from_host(e: i32) -> i32 {
 
 /// The current host errno, translated. Never SUCCESS: it is only read after a call failed.
 pub fn last() -> i32 {
-    match std::io::Error::last_os_error().raw_os_error() {
-        Some(0) | None => IO,
-        Some(e) => from_host(e),
-    }
+    of_io(&std::io::Error::last_os_error())
 }
 
 /// A failed rustix call's host errno, translated.

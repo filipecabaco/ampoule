@@ -43,9 +43,17 @@ entitlement lets it run code mapped from an unsigned file; the engine loads in m
 ## Starting
 
 At start, the binary finds its payload, loads the precompiled engine (from the [engine
-cache](reference/runtime.md#the-engine-cache) after the first start), sets up the mount and fd
-tables, and runs `_start` on a host thread. Each pthread the guest creates becomes a host thread
-with its own instance of the module, sharing the same memory and fd table.
+cache](reference/runtime.md#the-engine-cache) after the first start), makes the run's private
+directory, sets up the mount and fd tables, and runs `_start` on a host thread. Each pthread the
+guest creates becomes a host thread with its own instance of the module, sharing the same memory
+and fd table.
+
+The run's directory is new for each run and only its user can enter it. It holds the app's `/tmp`
+and, beside it, the runtime's own files, which the app sees read-only. Each host mount is opened
+once here and kept open: a guest path is walked from that directory one component at a time, so
+what a mount is cannot change while the app runs. Mounts that would let the app write what is
+read-only to it, through another mount, stop the start with an error. See [What the app
+sees](reference/sandbox.md).
 
 Code running in wasm cannot receive signals, so a dedicated host thread catches them and writes
 them into ERTS's signal-dispatcher pipe, where OTP's `erl_signal_server` handles them.
