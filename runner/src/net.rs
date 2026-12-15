@@ -45,7 +45,7 @@ pub(crate) fn ret(r: R<i32>) -> i32 {
 }
 
 /// The socket at guest `fd`: its entry, which keeps the host fd open while held.
-fn sock(k: &Kernel, fd: i32) -> R<Arc<Entry>> {
+pub(crate) fn sock(k: &Kernel, fd: i32) -> R<Arc<Entry>> {
     let e = k.get(fd)?;
     if !e.is_socket() {
         return Err(errno::NOTSOCK);

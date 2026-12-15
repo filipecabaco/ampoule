@@ -192,17 +192,7 @@ fn stat_path(k: &Kernel, guest: &str, follow: bool) -> R<Stat> {
             if crate::proc::is_dir(&path) {
                 Ok(Stat::virtual_dir(&guest))
             } else if crate::proc::read(k, &path).is_some() {
-                Ok(Stat {
-                    dev: VIRTUAL_DEV,
-                    ino: Stat::virtual_dir(&guest).ino,
-                    filetype: FILETYPE_REGULAR,
-                    nlink: 1,
-                    size: 0,
-                    atim: 0,
-                    mtim: 0,
-                    ctim: 0,
-                    mode: 0o444,
-                })
+                Ok(Stat { filetype: FILETYPE_REGULAR, nlink: 1, mode: 0o444, ..Stat::virtual_dir(&guest) })
             } else {
                 Err(errno::NOENT)
             }
@@ -245,8 +235,7 @@ fn chmod_node(n: &HostNode, mode: rustix::fs::Mode) -> R<()> {
 
 #[cfg(not(target_os = "linux"))]
 fn chmod_node(n: &HostNode, mode: rustix::fs::Mode) -> R<()> {
-    let flags = if n.mount_root { rustix::fs::AtFlags::empty() } else { rustix::fs::AtFlags::SYMLINK_NOFOLLOW };
-    rustix::fs::chmodat(&n.dir, n.name.as_c_str(), mode, flags).map_err(errno::rx)
+    rustix::fs::chmodat(&n.dir, n.name.as_c_str(), mode, at_flags(n)).map_err(errno::rx)
 }
 
 /// fchmod on a guest fd (`ampoule_os.fchmod`).
@@ -510,19 +499,8 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
                 Kind::Dir { .. } => return Err(errno::ISDIR),
                 _ => {
                     let raw = e.host_fd()?;
-                    let v = k.mem.iovecs(iovs as u32, n as u32)?;
-                    let mut total = 0usize;
-                    let mut off = offset;
-                    for iov in &v {
-                        // SAFETY: as for readv: a bounds-checked guest buffer; `e` keeps `raw` open.
-                        let r = check_len(unsafe { libc::pread(raw, iov.iov_base, iov.iov_len, off as libc::off_t) })?;
-                        total += r;
-                        off += r as i64;
-                        if r < iov.iov_len {
-                            break;
-                        }
-                    }
-                    total
+                    // SAFETY: as for readv: a bounds-checked guest buffer; `e` keeps `raw` open.
+                    at_offset(k, iovs, n, offset, |iov, off| unsafe { libc::pread(raw, iov.iov_base, iov.iov_len, off) })?
                 },
             };
             k.mem.set_u32(out as u32, total as u32)
@@ -737,18 +715,8 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
         code((|| {
             let e = k.get(fd)?;
             let raw = e.host_fd()?;
-            let v = k.mem.iovecs(iovs as u32, n as u32)?;
-            let mut total = 0usize;
-            let mut off = offset;
-            for iov in &v {
-                // SAFETY: as for writev.
-                let r = check_len(unsafe { libc::pwrite(raw, iov.iov_base, iov.iov_len, off as libc::off_t) })?;
-                total += r;
-                off += r as i64;
-                if r < iov.iov_len {
-                    break;
-                }
-            }
+            // SAFETY: as for writev; `e` keeps `raw` open.
+            let total = at_offset(k, iovs, n, offset, |iov, off| unsafe { libc::pwrite(raw, iov.iov_base, iov.iov_len, off) })?;
             k.mem.set_u32(out as u32, total as u32)
         })())
     })?;
@@ -791,10 +759,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
     linker.func_wrap(m, "sock_accept", |c: Caller<'_, Ctx>, fd: i32, flags: i32, out: i32| -> i32 {
         let k = k(&c);
         code((|| {
-            let e = k.get(fd)?;
-            if !e.is_socket() {
-                return Err(errno::NOTSOCK);
-            }
+            let e = crate::net::sock(k, fd)?;
             let (conn, _) = crate::fds::accept(e.fd()?, false)?;
             let g = crate::net::adopt_socket(k, conn, flags as u16 & FDFLAGS_NONBLOCK != 0)?;
             k.mem.set_u32(out as u32, g as u32)
@@ -807,10 +772,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
             let e = k.get(fd)?;
             let raw = e.host_fd()?;
             let v = k.mem.iovecs(iovs as u32, n as u32)?;
-            // SAFETY: all-zero is a valid msghdr.
-            let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
-            hdr.msg_iov = v.as_ptr() as *mut libc::iovec;
-            hdr.msg_iovlen = v.len() as _;
+            let mut hdr = msghdr(&v);
             let mut hf = 0;
             if flags & 1 != 0 {
                 hf |= libc::MSG_PEEK;
@@ -832,10 +794,7 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
             let e = k.get(fd)?;
             let raw = e.host_fd()?;
             let v = k.mem.iovecs(iovs as u32, n as u32)?;
-            // SAFETY: all-zero is a valid msghdr.
-            let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
-            hdr.msg_iov = v.as_ptr() as *mut libc::iovec;
-            hdr.msg_iovlen = v.len() as _;
+            let hdr = msghdr(&v);
             #[cfg(target_os = "linux")]
             let hf = libc::MSG_NOSIGNAL;
             #[cfg(not(target_os = "linux"))]
@@ -861,6 +820,29 @@ pub fn add(linker: &mut Linker<Ctx>) -> anyhow::Result<()> {
     })?;
 
     Ok(())
+}
+
+/// pread/pwrite over the guest iovecs, one call each from `offset` on, until one falls short;
+/// returns the bytes moved.
+fn at_offset(k: &Kernel, iovs: i32, n: i32, offset: i64, mut op: impl FnMut(&libc::iovec, libc::off_t) -> isize) -> R<usize> {
+    let mut total = 0usize;
+    for iov in &k.mem.iovecs(iovs as u32, n as u32)? {
+        let r = check_len(op(iov, (offset + total as i64) as libc::off_t))?;
+        total += r;
+        if r < iov.iov_len {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+/// A msghdr over `iovs`, with no address or control data.
+fn msghdr(iovs: &[libc::iovec]) -> libc::msghdr {
+    // SAFETY: all-zero is a valid msghdr.
+    let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+    hdr.msg_iov = iovs.as_ptr() as *mut libc::iovec;
+    hdr.msg_iovlen = iovs.len() as _;
+    hdr
 }
 
 /// Copy `data[pos..]` into the guest iovecs; returns the bytes copied.
