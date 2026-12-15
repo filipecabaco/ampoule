@@ -196,7 +196,7 @@ mod tests {
     const PAGE: u32 = 65536;
 
     fn mem(pages: u32) -> Mem {
-        let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
+        let engine = wasmtime::Engine::new(&crate::engine::config()).unwrap();
         Mem::new(SharedMemory::new(&engine, wasmtime::MemoryType::shared(pages, pages)).unwrap())
     }
 

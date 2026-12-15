@@ -21,9 +21,6 @@
 //! [start.env]                      # defaults for `start` only
 //! PHX_SERVER = "true"
 //!
-//! [engine]
-//! mode = "throughput"              # faster code for ~8 ms more at each start (default: "startup")
-//!
 //! [network]
 //! listen = [4000]                  # the only ports the app may bind (default: any)
 //! port_map = { 4000 = 8080 }       # app port -> host port
@@ -288,15 +285,6 @@ pub struct StartConfig {
     pub env: BTreeMap<String, String>,
 }
 
-/// `[engine]`: how the engine is compiled when packing.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EngineConfig {
-    /// "startup" (the default) or "throughput" (see `engine::Mode`).
-    #[serde(default)]
-    pub mode: crate::engine::Mode,
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -314,8 +302,6 @@ pub struct Config {
     pub process: Process,
     #[serde(default)]
     pub distribution: Distribution,
-    #[serde(default)]
-    pub engine: EngineConfig,
     /// VM flags written as in vm.args, applied after the release's vm.args.
     #[serde(default)]
     pub vm_args: String,
@@ -480,10 +466,6 @@ pub struct Manifest {
     /// The ERTS version of the payload's engine; `erts_vsn` is the release's.
     #[serde(default)]
     pub engine_erts: String,
-    /// `[engine] mode` from ampoule.toml: what the payload's engine was compiled for, which the
-    /// runtime configures its own engine for.
-    #[serde(default)]
-    pub engine_mode: crate::engine::Mode,
     /// NIFs linked into the payload's engine (by library name).
     #[serde(default)]
     pub nifs: Vec<String>,
@@ -532,7 +514,6 @@ impl Manifest {
             process: cfg.process,
             distribution: cfg.distribution,
             engine_erts: String::new(),
-            engine_mode: cfg.engine.mode,
             nifs: Vec::new(),
             vm_args: cfg.vm_args,
             idle_stop: cfg.idle_stop,
@@ -627,23 +608,6 @@ mod tests {
         // A manifest packed before the key existed keeps the default.
         let old: Process = serde_json::from_str(r#"{"allow": []}"#).unwrap();
         assert!(old.run_priv);
-    }
-
-    #[test]
-    fn engine_mode_is_startup_unless_throughput_is_asked_for() {
-        use crate::engine::Mode;
-        assert_eq!(Config::default().engine.mode, Mode::Startup);
-        assert_eq!(load("[engine]\nmode = \"throughput\"\n").unwrap().engine.mode, Mode::Throughput);
-        assert_eq!(load("[engine]\nmode = \"startup\"\n").unwrap().engine.mode, Mode::Startup);
-        assert!(load("[engine]\nmode = \"fast\"\n").is_err() && load("[engine]\nlse = true\n").is_err());
-        // The manifest carries it, and one packed before the key existed was compiled for startup.
-        let release = ReleaseInfo { name: "a".into(), vsn: "1".into(), erts_vsn: "16.4".into(), elixir: false };
-        let m = Manifest::new(&release, load("[engine]\nmode = \"throughput\"\n").unwrap());
-        let json = serde_json::to_value(&m).unwrap();
-        assert_eq!(json["engine_mode"], "throughput");
-        let mut old = json;
-        old.as_object_mut().unwrap().remove("engine_mode");
-        assert_eq!(serde_json::from_value::<Manifest>(old).unwrap().engine_mode, Mode::Startup);
     }
 
     #[test]

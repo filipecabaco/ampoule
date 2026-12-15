@@ -5,16 +5,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
-
-- `[engine] mode = "throughput"` in `ampoule.toml` compiles the engine for faster running code,
-  2-5% on CPU-bound work, for about 8 ms more at each start. The default, `startup`, is unchanged.
-  See [`[engine]`](docs/reference/configuration.md#engine).
-
 ### Changed
 
-- The compiled-engine cache keys on what the engine was compiled under, so each mode has its own
-  entry. The first pack after upgrading compiles the engine again.
+- The compiled-engine cache keys on every setting the engine is compiled under (wasmtime's
+  compatibility hash), not only on the `ampoule` executable. The first pack after upgrading
+  compiles the engine again.
 - Distribution needs a cookie from `--cookie-file`, `RELEASE_COOKIE` or `cookie_file` in
   `[distribution]`. The release's own `releases/COOKIE` is no longer a fallback. Without a
   cookie, a distributed command stops at start and says how to set one.

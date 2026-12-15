@@ -473,7 +473,7 @@ mod tests {
     /// The engine of a module with nothing in it: real native code, for the load paths.
     #[cfg(feature = "compiler")]
     fn tiny() -> (Engine, Vec<u8>, [u8; 32], Vec<u8>) {
-        let engine = Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
+        let engine = Engine::new(&crate::engine::config()).unwrap();
         let native = engine.precompile_module(b"\0asm\x01\0\0\0").unwrap();
         let compressed = zstd::bulk::compress(&native, 3).unwrap();
         (engine, native.clone(), digest(&native), compressed)
@@ -524,7 +524,7 @@ mod tests {
         let (engine, native, digest, compressed) = tiny();
         // Loaded by an engine configured otherwise, failing as a mount that refuses executable
         // mappings would: the file checks out, mapping it does not.
-        let mut cfg = crate::engine::config(crate::engine::Mode::Startup);
+        let mut cfg = crate::engine::config();
         cfg.wasm_threads(false).shared_memory(false);
         let other = Engine::new(&cfg).unwrap();
         let t = TestDir::new("native-unusable");

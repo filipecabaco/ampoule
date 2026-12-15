@@ -425,7 +425,7 @@ pub fn hosts_text(extra: &[(String, String)]) -> String {
 /// A kernel over `mounts` with a one-page memory, for tests.
 #[cfg(test)]
 pub fn test_kernel(mounts: Vec<Mount>, policy: Policy) -> Kernel {
-    let engine = wasmtime::Engine::new(&crate::engine::config(crate::engine::Mode::Startup)).unwrap();
+    let engine = wasmtime::Engine::new(&crate::engine::config()).unwrap();
     let memory = wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 1)).unwrap();
     Kernel::new(Mem::new(memory), Vec::new(), Vec::new(), mounts, policy)
 }

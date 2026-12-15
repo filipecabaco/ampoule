@@ -241,7 +241,7 @@ fn cli_main(stub: &'static [u8], args: &[String]) -> Result<()> {
             let source = engines::for_release(&info)?;
             let mut manifest = Manifest::new(&info, load_config(config_path.as_deref())?);
             manifest.engine_erts = source.erts_vsn.into();
-            let engine = engines::Packed { native: Box::leak(source.native(TARGET, manifest.engine_mode)?.into_boxed_slice()), crypto: source.crypto };
+            let engine = engines::Packed { native: Box::leak(source.native(TARGET)?.into_boxed_slice()), crypto: source.crypto };
             let mut reinvoke = vec!["run".to_string(), release.display().to_string()];
             if let Some(c) = &config_path {
                 reinvoke.extend(["--config".to_string(), c.display().to_string()]);
@@ -394,9 +394,9 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
         let native = match &engine_wasm {
             Some(wasm) => {
                 eprintln!("==> precompiling the engine for {target}");
-                nif::precompile(wasm, target, manifest.engine_mode)?
+                nif::precompile(wasm, target)?
             },
-            None => source.native(target, manifest.engine_mode)?,
+            None => source.native(target)?,
         };
         pack::write_binary(stub, &image, &engines::pack(&native, source.crypto), &manifest, &out)?;
         // An arm64 stub comes back signed with its payload in a section (pack::write_binary). An
@@ -1016,9 +1016,6 @@ fn info(app: &App) -> Result<()> {
     if !m.nifs.is_empty() {
         println!("nifs:      {} (linked into the packed engine)", m.nifs.join(", "));
     }
-    if m.engine_mode != engine::Mode::default() {
-        println!("engine:    compiled for {} ([engine] mode)", m.engine_mode.name());
-    }
     let listen = if m.network.listen.is_empty() { "any port".to_string() } else { format!("{:?}", m.network.listen) };
     println!("network:   listen {listen}");
     if !m.process.allow.is_empty() {
@@ -1070,8 +1067,7 @@ fn load_engine(engine: &Engine, packed: &'static [u8], cache: &native_cache::Set
     };
     // SAFETY: these bytes come from this binary's own payload, or for `ampoule run` from
     // Source::native: nif::precompile's either way, produced by wasmtime with
-    // engine::config(mode) for this target, with the manifest's mode, as `engine` is configured;
-    // the engine checks the version and configuration header before using them.
+    // engine::config() for this target; the engine checks the version and configuration header before using them.
     unsafe { Module::deserialize(engine, &native) }.map_err(|e| anyhow::anyhow!("loading the engine: {e:?}"))
 }
 
@@ -1226,7 +1222,7 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     let signal_set = signals::block();
     let m = &app.manifest;
 
-    let engine = Engine::new(&engine::config(m.engine_mode))?;
+    let engine = Engine::new(&engine::config())?;
     let writable: Vec<&Path> = o.mounts.iter().filter(|(_, _, ro)| !ro).map(|(host, _, _)| host.as_path()).chain(o.tmp.as_deref()).collect();
     // The flag or variable, else what the app was packed with, else auto.
     let cache = match &o.native_cache {
