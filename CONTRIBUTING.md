@@ -94,16 +94,32 @@ change), then on Linux and macOS:
 - `test`: lint, unit tests, the release build and the smoke test.
 - `examples`: each example's end-to-end suite as its own job, against the binary `test` built.
   `phoenix_ecto` runs on Linux only, where a Postgres service container is available.
-
-- `features`: every feature on every Erlang/OTP major (27, 28, 29) and Elixir the matrix in `ci.yml`
-  lists, with one table of the results in the run's summary.
+- `features`: every feature on every Erlang/OTP and Elixir of `versions.json`, with one table of
+  the results in the run's summary.
+- `ios app`: on main and nightly, `test/ios_app` released with each Erlang/OTP and Elixir of
+  `versions.json`, packed with `--target ios` and booted in a simulator
+  (`elixir scripts/ios.exs app`). Pull requests boot each OTP major's iOS runtime once, in `ios`.
 
 A feature is a row of `@features` in `scripts/features.exs`, and passes when every test tagged with
 it (`@tag feature: "mounts"`) does. One with no test fails, so a new feature needs both a row and a
 test: in `test/features`, or in the example that shows it.
 
-There is an engine for each OTP major in `@otps` in `scripts/engine.exs`, built with a host
-Erlang/OTP of that major (`--otp 29`), and an iOS runtime for each in `scripts/ios.exs`. Releases ship them all; one is enough to work on.
+### Erlang/OTP and Elixir versions
+
+`versions.json` lists every version ampoule builds and tests. The scripts and every workflow read
+it (through `.github/workflows/versions.yml`), and a unit test fails if one pins its own.
+
+| Key | What it is |
+|---|---|
+| `otp` | the OTP of each major, with its source's SHA-256: an engine (`scripts/engine.exs`) and an iOS runtime (`scripts/ios.exs`) are built from each, and releases ship them all |
+| `openssl` | the OpenSSL both link, with its SHA-256 |
+| `host` | the OTP and Elixir the tooling runs on; `mise.toml` has the same |
+| `matrix` | each OTP and Elixir the features and the iOS apps run on, on Linux: each major's oldest release with the oldest Elixir that runs on it, and its newest with every Elixir |
+| `macos` | the features' OTP and Elixir on macOS, where runners are few |
+
+A new release of an OTP major is a new `vsn` and `sha256` under `otp`. A new major also needs a
+patch list in `@patches` in both scripts. A new Elixir goes into `matrix`. An engine or iOS runtime
+is built with a host Erlang/OTP of its major (`--otp 29`); one is enough to work on.
 
 ## Releasing
 

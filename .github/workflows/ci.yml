@@ -4,36 +4,87 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly, so a new runner image or Xcode breaking the iOS apps shows without a push.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
+# The nightly run is kept apart from pushes to main, so neither cancels the other.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
-# Lint, unit tests and the build run side by side; the smoke test and the examples only wait for
-# the build. The Rust caches are saved from main only: each is over a gigabyte, and copies saved by
-# pull requests push main's out of the repository's 10 GB.
+# Every OTP and Elixir comes from versions.json, through the versions job. Lint, unit tests and the
+# build run side by side; the smoke test and the examples only wait for the build. The Rust caches
+# are saved from main only: each is over a gigabyte, and copies saved by pull requests push main's
+# out of the repository's 10 GB.
 jobs:
+  versions:
+    uses: ./.github/workflows/versions.yml
+
   engine:
+    needs: versions
     strategy:
       fail-fast: false
       matrix:
-        otp: ["27", "28", "29"]
+        otp: ${{ fromJSON(needs.versions.outputs.majors) }}
     uses: ./.github/workflows/engine.yml
     with:
       otp: ${{ matrix.otp }}
 
-  # What releases publish for `--target ios`: built here too, so a change that breaks it shows.
+  # What releases publish for `--target ios`, built and booted for each OTP major here too, so a
+  # change that breaks it shows.
   ios:
+    needs: versions
     strategy:
       fail-fast: false
       matrix:
-        otp: ["27", "28", "29"]
+        otp: ${{ fromJSON(needs.versions.outputs.majors) }}
     uses: ./.github/workflows/ios.yml
     with:
       otp: ${{ matrix.otp }}
+
+  # An Elixir app released with each OTP and Elixir of versions.json, packed with
+  # `--target ios` against its major's runtime and booted in a simulator. On main and nightly
+  # only: it is a macOS runner for each, and pull requests already boot each runtime (ios).
+  ios-apps:
+    needs: [versions, ios, build]
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.versions.outputs.ios-apps) }}
+    name: ios app (OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }})
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ampoule-macos-15
+          path: runner/target/release
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ios-otp${{ matrix.major }}
+          path: build/ios/otp${{ matrix.major }}
+
+      - name: Make the binaries executable
+        run: chmod +x runner/target/release/ampoule*
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+          version-type: strict
+
+      - name: Pack the app for iOS and boot it in a simulator
+        timeout-minutes: 15
+        run: elixir scripts/ios.exs app --otp ${{ matrix.major }}
 
   lint:
     needs: engine
@@ -69,7 +120,7 @@ jobs:
           cargo clippy --all-targets --no-default-features --target-dir target/lean -- -D warnings
 
   unit:
-    needs: engine
+    needs: [versions, engine]
     strategy:
       fail-fast: false
       matrix:
@@ -95,8 +146,8 @@ jobs:
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: "28.5.0.9"
-          elixir-version: "1.20.5"
+          otp-version: ${{ needs.versions.outputs.host-otp }}
+          elixir-version: ${{ needs.versions.outputs.host-elixir }}
 
       - name: Unit tests
         working-directory: runner
@@ -117,7 +168,7 @@ jobs:
 
   # test/fixture packed and checked, against the binary the build job made.
   smoke:
-    needs: build
+    needs: [versions, build]
     strategy:
       fail-fast: false
       matrix:
@@ -141,8 +192,8 @@ jobs:
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: "28.5.0.9"
-          elixir-version: "1.20.5"
+          otp-version: ${{ needs.versions.outputs.host-otp }}
+          elixir-version: ${{ needs.versions.outputs.host-elixir }}
 
       - name: Fetch wasi-sdk (to build NIFs at pack time)
         run: elixir scripts/engine.exs sdk
@@ -154,7 +205,7 @@ jobs:
   # pack the example, run the binary, test it from outside. The quick ones share a job: macOS
   # runners are few, and each job spends most of a minute setting up.
   examples:
-    needs: build
+    needs: [versions, build]
     strategy:
       fail-fast: false
       matrix:
@@ -207,8 +258,8 @@ jobs:
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: "28.5.0.9"
-          elixir-version: "1.20.5"
+          otp-version: ${{ needs.versions.outputs.host-otp }}
+          elixir-version: ${{ needs.versions.outputs.host-elixir }}
 
       - name: Fetch wasi-sdk (to build NIFs at pack time)
         run: elixir scripts/engine.exs sdk
@@ -220,29 +271,16 @@ jobs:
       - name: End-to-end suite
         run: elixir scripts/examples.exs ${{ matrix.examples }}
 
-
-
-  # Every feature (scripts/features.exs) on every Erlang/OTP and Elixir: each OTP major's oldest
-  # release with the oldest Elixir that runs on it, and its newest with every Elixir. They all run
-  # the same ampoule, which picks the engine. The engine is the same wasm on every platform, so
-  # macOS runs one of them.
+  # Every feature (scripts/features.exs) on every Erlang/OTP and Elixir of versions.json's
+  # "matrix": each OTP major's oldest release with the oldest Elixir that runs on it, and its
+  # newest with every Elixir. They all run the same ampoule, which picks the engine. The engine is
+  # the same wasm on every platform, so macOS runs only "macos".
   compat:
-    needs: build
+    needs: [versions, build]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-24.04, otp: "27.0", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, otp: "27.3.4.21", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, otp: "27.3.4.21", elixir: "1.19.7" }
-          - { os: ubuntu-24.04, otp: "27.3.4.21", elixir: "1.20.5" }
-          - { os: ubuntu-24.04, otp: "28.0", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, otp: "28.5.0.10", elixir: "1.18.4" }
-          - { os: ubuntu-24.04, otp: "28.5.0.10", elixir: "1.19.7" }
-          - { os: ubuntu-24.04, otp: "28.5.0.10", elixir: "1.20.5" }
-          - { os: ubuntu-24.04, otp: "29.0", elixir: "1.20.5" }
-          - { os: ubuntu-24.04, otp: "29.2", elixir: "1.20.5" }
-          - { os: macos-15, otp: "28.5.0.9", elixir: "1.20.5" }
+        include: ${{ fromJSON(needs.versions.outputs.features) }}
     name: features (OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -302,7 +340,7 @@ jobs:
 
   # One table of them all, in the run's summary.
   features-report:
-    needs: compat
+    needs: [versions, compat]
     if: ${{ !cancelled() && needs.compat.result != 'skipped' }}
     runs-on: ubuntu-24.04
     steps:
@@ -315,8 +353,8 @@ jobs:
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: "28.5.0.9"
-          elixir-version: "1.20.5"
+          otp-version: ${{ needs.versions.outputs.host-otp }}
+          elixir-version: ${{ needs.versions.outputs.host-elixir }}
 
       - name: Report
         run: elixir scripts/features.exs report features

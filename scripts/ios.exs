@@ -4,9 +4,10 @@
 # Silicon simulator (build/ios/otp<major>/liberlang.xcframework), which `ampoule pack --target ios`
 # pairs with a release.
 #
-#   elixir scripts/ios.exs [STEP...] [--otp MAJOR] [--build DIR] [--jobs N] [--force]
+#   elixir scripts/ios.exs [STEP...] [--otp MAJOR] [--build DIR] [--jobs N] [--force] [--ampoule PATH]
 #
-# --otp picks the OTP major (see @otps): by default the one running this.
+# --otp picks the OTP major (versions.json's "otp"): by default the one running this. --ampoule is
+# the packer `app` uses (default: runner/target/release/ampoule).
 #
 # Steps, run in this order (default: all of them):
 # (downloads are pinned and SHA-256 checked, the same as scripts/engine.exs)
@@ -15,10 +16,13 @@
 #   openssl    build OpenSSL for each slice (libcrypto.a)
 #   erts       build ERTS for each slice from a fresh, patched OTP tree (engine/patches)
 #   framework  join the slices into build/ios/otp<major>/liberlang.xcframework, with runtime.json
+#              and the crypto.beam matching its crypto NIF
 #
 # Only when named:
 #
 #   test       boot it in a simulator, and check OTP's native code loads
+#   app        pack test/ios_app with the OTP and Elixir on PATH (`--target ios`, against this
+#              runtime) and boot it in a simulator
 #
 # Why native ERTS and not the wasm engine: a device forbids starting a child process and mapping
 # executable memory, and wasmtime's interpreter (Pulley) has no shared memory, which the engine's
@@ -38,28 +42,21 @@ Mix.install([{:req, "~> 0.7"}])
 defmodule Ios do
   @root Path.expand("..", __DIR__)
   @steps ~w(sources openssl erts framework)
-  @extra ~w(test)
+  @extra ~w(test app)
 
-  # The same sources as scripts/engine.exs (a test in setup.rs checks), with the patches each needs.
-  @otps %{
-    "27" => %{
-      vsn: "27.3.4.21",
-      sha256: "4bb23047fde3ee05acf6c3285e71aca8a601d01f970a51cc09d92b216423e989",
-      patches: ~w(erts-ios ycf-cross hostname-domain zlib-ios)
-    },
-    "28" => %{
-      vsn: "28.5.0.9",
-      sha256: "3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c",
-      patches: ~w(erts-ios)
-    },
-    "29" => %{
-      vsn: "29.2",
-      sha256: "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
-      patches: []
-    }
+  # The same sources as scripts/engine.exs, both from versions.json, with the patches each needs.
+  @patches %{
+    "27" => ~w(erts-ios ycf-cross hostname-domain zlib-ios),
+    "28" => ~w(erts-ios),
+    "29" => []
   }
-  @openssl "3.5.9"
-  @openssl_sha256 "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+  @versions @root |> Path.join("versions.json") |> File.read!() |> :json.decode()
+  @otps Map.new(@versions["otp"], fn {major, o} ->
+          patches = Map.get(@patches, major) || raise "versions.json has OTP #{major}: give it a patch list in scripts/ios.exs"
+          {major, %{vsn: o["vsn"], sha256: o["sha256"], patches: patches}}
+        end)
+  @openssl @versions["openssl"]["vsn"]
+  @openssl_sha256 @versions["openssl"]["sha256"]
 
   # The oldest iOS the slices run on; an app may require a newer one, not an older one.
   @min_ios "15.0"
@@ -79,7 +76,7 @@ defmodule Ios do
 
   def run(argv) do
     Logger.configure(level: :info)
-    {opts, steps} = OptionParser.parse!(argv, strict: [otp: :string, build: :string, jobs: :integer, force: :boolean])
+    {opts, steps} = OptionParser.parse!(argv, strict: [otp: :string, build: :string, jobs: :integer, force: :boolean, ampoule: :string])
     steps = if steps == [], do: @steps, else: steps
     for s <- steps, s not in (@steps ++ @extra), do: fail("unknown step #{s} (steps: #{Enum.join(@steps ++ @extra, ", ")})")
     if not match?({:unix, :darwin}, :os.type()), do: fail("the iOS runtime builds on macOS only (it needs Xcode)")
@@ -94,7 +91,8 @@ defmodule Ios do
       major: major,
       otp: otp,
       jobs: Keyword.get(opts, :jobs, System.schedulers_online()),
-      force: Keyword.get(opts, :force, false)
+      force: Keyword.get(opts, :force, false),
+      ampoule: Path.expand(Keyword.get(opts, :ampoule, Path.join(@root, "runner/target/release/ampoule")))
     }
 
     for s <- @steps ++ @extra, s in steps do
@@ -204,8 +202,9 @@ defmodule Ios do
     out = framework(ctx)
     inputs = for s <- @slices, do: stamp(ctx, erts_step(ctx, s))
 
-    once(ctx, :"ios_framework_#{ctx.major}", inputs, [out, runtime_json(ctx)], fn ->
+    once(ctx, :"ios_framework_#{ctx.major}", inputs, [out, runtime_json(ctx), crypto_beam(ctx)], fn ->
       File.rm_rf!(out)
+      compile_crypto(ctx)
       libraries = Enum.flat_map(@slices, &["-library", slice_lib(ctx, &1)])
       File.mkdir_p!(Path.dirname(out))
       cmd!("xcodebuild", ["-create-xcframework" | libraries] ++ ["-output", out])
@@ -234,14 +233,7 @@ defmodule Ios do
   # The host's OTP, of the same major, is the release: its .beam files and nothing native.
   defp step(:test, ctx) do
     check_host_otp!(ctx)
-    slice = Enum.find(@slices, &(&1.id == "ios-arm64-simulator"))
-    bin = Path.join(ios(ctx), "test-otp#{ctx.major}")
-
-    cmd!(
-      "xcrun",
-      ~w(--sdk iphonesimulator clang -arch arm64 #{slice.min} -o) ++
-        [bin, Path.join(@root, "engine/ios-test.c"), Path.join(framework(ctx), "#{slice.id}/liberlang.a"), "-lc++"]
-    )
+    bin = simulator_program(framework(ctx), Path.join(ios(ctx), "test-otp#{ctx.major}"))
 
     # crypto:hash_equals/2 is what erts-ios.patch is for.
     check = ~S"""
@@ -254,15 +246,62 @@ defmodule Ios do
 
     root = to_string(:code.root_dir())
     boot = Path.join(root, "bin/start_clean")
-    args = ["--", "-root", root, "-bindir", "/nonexistent", "-progname", "erl", "--", "-home", "/tmp", "--"]
-    args = args ++ ["-noshell", "-boot", boot, "-eval", String.replace(check, "\n", " ")]
-
-    device = simulator()
-    cmd!("xcrun", ["simctl", "bootstatus", device, "-b"])
-    env = [{"SIMCTL_CHILD_BINDIR", "/nonexistent"}]
-    out = cmd!("xcrun", ["simctl", "spawn", device, bin | args], env: env)
+    out = in_simulator(bin, root, ["-noshell", "-boot", boot, "-eval", String.replace(check, "\n", " ")])
     if not String.contains?(out, ~s({booted,"#{ctx.major}"})), do: fail("ERTS did not boot in the simulator:\n#{out}")
     log("OTP #{ctx.major} boots in the simulator")
+  end
+
+  # An Elixir app (test/ios_app) released with the OTP and Elixir on PATH, packed with
+  # `ampoule pack --target ios` against this runtime, and booted in the simulator the way an app
+  # boots it: the release's own boot script, with Elixir's CLI. CI runs it for each OTP and Elixir
+  # of versions.json.
+  defp step(:app, ctx) do
+    check_host_otp!(ctx)
+    File.exists?(ctx.ampoule) || fail("#{ctx.ampoule} not found: build it with `cargo build --release` in runner/, or pass --ampoule")
+    work = Path.join(ios(ctx), "app-otp#{ctx.major}")
+    File.rm_rf!(work)
+    project = Path.join(work, "ios_app")
+    File.mkdir_p!(work)
+    File.cp_r!(Path.join(@root, "test/ios_app"), project)
+    cmd!("mix", ~w(release --overwrite), cd: project, env: [{"MIX_ENV", "prod"}])
+
+    out = Path.join(work, "out")
+    cmd!(ctx.ampoule, ["pack", Path.join(project, "_build/prod/rel/ios_app"), "--target", "ios", "--out", out], env: [{"AMPOULE_IOS_RUNTIME", runtime(ctx)}])
+    packed = Path.join(out, "ios_app-ios")
+    bin = simulator_program(Path.join(packed, "liberlang.xcframework"), Path.join(work, "boot"))
+
+    release = Path.join(packed, "release")
+    rel = Path.join(release, "releases/0.1.0")
+    boot = ["-boot", Path.join(rel, "start"), "-boot_var", "RELEASE_LIB", Path.join(release, "lib"), "-config", Path.join(rel, "sys")]
+    out = in_simulator(bin, release, ~w(-noshell -s elixir start_cli -mode embedded) ++ boot ++ ["-extra", "--eval", "IO.puts(:halting)"])
+
+    # ios_app prints it when it starts (test/ios_app/lib/ios_app/application.ex): ca978112 begins
+    # SHA-256("a"), from OTP's crypto NIF linked into the runtime.
+    want = "ios_app booted: OTP #{ctx.major}, Elixir #{System.version()}, sha256 ca978112"
+    if not String.contains?(out, want), do: fail("the app did not boot in the simulator (looked for #{inspect(want)}):\n#{out}")
+    log("an Elixir #{System.version()} app on OTP #{System.otp_release()} boots in the simulator")
+  end
+
+  # ios-test.c linked against the simulator slice of `framework`, at `bin`.
+  defp simulator_program(framework, bin) do
+    slice = Enum.find(@slices, &(&1.id == "ios-arm64-simulator"))
+    File.mkdir_p!(Path.dirname(bin))
+
+    cmd!(
+      "xcrun",
+      ~w(--sdk iphonesimulator clang -arch arm64 #{slice.min} -o) ++
+        [bin, Path.join(@root, "engine/ios-test.c"), Path.join(framework, "#{slice.id}/liberlang.a"), "-lc++"]
+    )
+
+    bin
+  end
+
+  # Run `bin` in a booted simulator with OTP's root `root` and the init arguments `args`; its output.
+  defp in_simulator(bin, root, args) do
+    device = simulator()
+    cmd!("xcrun", ["simctl", "bootstatus", device, "-b"])
+    args = ["--", "-root", root, "-bindir", "/nonexistent", "-progname", "erl", "--", "-home", "/tmp", "--" | args]
+    cmd!("xcrun", ["simctl", "spawn", device, bin | args], env: [{"SIMCTL_CHILD_BINDIR", "/nonexistent"}])
   end
 
   defp simulator do
@@ -306,6 +345,21 @@ defmodule Ios do
         fail("building ERTS #{ctx.otp.vsn} needs a host Erlang/OTP #{want} on PATH, found #{have} (run through `mise exec --`)")
   end
 
+  # crypto.beam of the OTP the runtime links: its NIF functions change between patch releases, so
+  # a release's own crypto.beam, from another patch, can fail to load against the runtime's NIF.
+  # `pack --target ios` puts this one in its place.
+  defp compile_crypto(ctx) do
+    check_host_otp!(ctx)
+    src = Path.join(ios(ctx), "crypto-src-otp#{ctx.major}")
+    File.rm_rf!(src)
+    File.mkdir_p!(src)
+    cmd!("tar", ["-xzf", download_path(ctx, otp_url(ctx)), "-C", src, "--strip-components=3", "otp_src_#{ctx.otp.vsn}/lib/crypto"])
+    [_, vsn] = Regex.run(~r/CRYPTO_VSN = (\S+)/, File.read!(Path.join(src, "vsn.mk")))
+    File.mkdir_p!(runtime(ctx))
+    cmd!("erlc", ["+deterministic", ~s(-DCRYPTO_VSN="#{vsn}"), "-o", runtime(ctx), Path.join(src, "src/crypto.erl")])
+    File.rm_rf!(src)
+  end
+
   defp erts_vsn(otp) do
     ~r/^VSN = (.+)$/m
     |> Regex.run(File.read!(Path.join(otp, "erts/vsn.mk")), capture: :all_but_first)
@@ -328,6 +382,7 @@ defmodule Ios do
   defp runtime(ctx), do: Path.join(ios(ctx), "otp#{ctx.major}")
   defp framework(ctx), do: Path.join(runtime(ctx), "liberlang.xcframework")
   defp runtime_json(ctx), do: Path.join(runtime(ctx), "runtime.json")
+  defp crypto_beam(ctx), do: Path.join(runtime(ctx), "crypto.beam")
   defp erts_step(ctx, s), do: :"ios_erts_#{ctx.major}_#{s.id}"
   defp slice_lib(ctx, s), do: Path.join([ios(ctx), "slices", "otp#{ctx.major}", s.id, "liberlang.a"])
   defp openssl(ctx, s), do: Path.join(ios(ctx), "openssl-#{s.id}")

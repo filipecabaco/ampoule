@@ -27,6 +27,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - `--deny-connect` is documented as what it is, a blocklist of exact addresses rather than a
   firewall.
 
+### Fixed
+
+- `--target ios`: a release built with another patch release of OTP than the iOS runtime's (`28.0`
+  against `28.5.0.9`) no longer fails to boot with `Function not found crypto:...` when it uses
+  `crypto`. The runtime now carries the `crypto.beam` matching its crypto NIF, and packing puts it
+  in place of the release's. A runtime from before this keeps the release's own, with a warning.
+
 ### Security
 
 - Each run's private directory is now `$TMPDIR/ampoule-<pid>-<random>`, created new with mode 0700

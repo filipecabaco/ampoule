@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       otp:
-        description: The OTP major, one of scripts/engine.exs's @otps
+        description: The OTP major, one of versions.json's "otp"
         type: string
         required: true
 
@@ -17,23 +17,33 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    env:
-      # The host OTP that builds it: the same major as the engine.
-      HOST_OTP: ${{ fromJSON('{"27":"27.3.4.21","28":"28.5.0.9","29":"29.2"}')[inputs.otp] }}
     steps:
       - uses: actions/checkout@v7
+
+      # The major's OTP (built, and the host that builds it) and OpenSSL, from versions.json: only
+      # they key the cache, not the rest of the file.
+      - name: Versions
+        id: v
+        env:
+          MAJOR: ${{ inputs.otp }}
+        run: |
+          {
+            echo "otp=$(jq -er --arg m "$MAJOR" '.otp[$m].vsn' versions.json)"
+            echo "openssl=$(jq -er .openssl.vsn versions.json)"
+            echo "elixir=$(jq -er .host.elixir versions.json)"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
         id: cache
         with:
           path: build/engines/otp${{ inputs.otp }}
-          key: engine-otp${{ inputs.otp }}-${{ hashFiles('scripts/engine.exs', 'engine/**') }}
+          key: engine-otp${{ steps.v.outputs.otp }}-openssl${{ steps.v.outputs.openssl }}-${{ hashFiles('scripts/engine.exs', 'engine/**') }}
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         if: steps.cache.outputs.cache-hit != 'true'
         with:
-          otp-version: ${{ env.HOST_OTP }}
-          elixir-version: "1.20.5"
+          otp-version: ${{ steps.v.outputs.otp }}
+          elixir-version: ${{ steps.v.outputs.elixir }}
           version-type: strict
 
       - name: Build the engine

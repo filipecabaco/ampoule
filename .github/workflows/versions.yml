@@ -1,0 +1,51 @@
+# Reads versions.json, the one list of the Erlang/OTP and Elixir versions ampoule builds and tests, into
+# what the other workflows' matrices and setup steps take. A version is added or bumped there, not here.
+name: versions
+
+on:
+  workflow_call:
+    outputs:
+      majors:
+        description: The OTP majors with an engine and an iOS runtime, as a JSON list ("otp")
+        value: ${{ jobs.read.outputs.majors }}
+      host-otp:
+        description: The OTP that builds and runs the tooling ("host")
+        value: ${{ jobs.read.outputs.host-otp }}
+      host-elixir:
+        description: The Elixir that builds and runs the tooling ("host")
+        value: ${{ jobs.read.outputs.host-elixir }}
+      features:
+        description: Every OTP and Elixir features.exs runs on, with the runner, as a JSON list ("matrix" on Linux, "macos" on macOS)
+        value: ${{ jobs.read.outputs.features }}
+      ios-apps:
+        description: Every OTP and Elixir an app is packed with for iOS and booted, with its OTP major, as a JSON list ("matrix")
+        value: ${{ jobs.read.outputs.ios-apps }}
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    outputs:
+      majors: ${{ steps.read.outputs.majors }}
+      host-otp: ${{ steps.read.outputs.host-otp }}
+      host-elixir: ${{ steps.read.outputs.host-elixir }}
+      features: ${{ steps.read.outputs.features }}
+      ios-apps: ${{ steps.read.outputs.ios-apps }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: versions.json
+          sparse-checkout-cone-mode: false
+
+      - id: read
+        run: |
+          {
+            echo "majors=$(jq -c '.otp | keys' versions.json)"
+            echo "host-otp=$(jq -r .host.otp versions.json)"
+            echo "host-elixir=$(jq -r .host.elixir versions.json)"
+            echo "features=$(jq -c '[(.matrix[] + {os: "ubuntu-24.04"}), (.macos[] + {os: "macos-15"})]' versions.json)"
+            echo "ios-apps=$(jq -c '[.matrix[] | . + {major: (.otp | split(".") | .[0])}]' versions.json)"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"

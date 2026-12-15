@@ -7,6 +7,7 @@
 # The smoke-test fixture's Mix build
 /test/fixture/_build/
 /test/fixture/deps/
+/test/ios_app/_build/
 /features/
 # Editors and OS
 .expert/
