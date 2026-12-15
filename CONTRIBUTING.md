@@ -96,9 +96,11 @@ change), then on Linux and macOS:
   `phoenix_ecto` runs on Linux only, where a Postgres service container is available.
 - `features`: every feature on every Erlang/OTP and Elixir of `versions.json`, with one table of
   the results in the run's summary.
-- `ios app`: on main and nightly, `test/ios_app` released with each Erlang/OTP and Elixir of
-  `versions.json`, packed with `--target ios` and booted in a simulator
-  (`elixir scripts/ios.exs app`). Pull requests boot each OTP major's iOS runtime once, in `ios`.
+- `ios apps`: nightly, or when CI is run by hand, `test/ios_app` released with each Erlang/OTP and
+  Elixir of `versions.json`, packed with `--target ios` and booted in a simulator: one macOS job
+  per OTP major, which installs each of its pairs in turn (`elixir scripts/ios.exs apps --otp 27`,
+  which runs the same on a Mac). Pull requests and main boot each OTP major's iOS runtime once,
+  in `ios`.
 
 A feature is a row of `@features` in `scripts/features.exs`, and passes when every test tagged with
 it (`@tag feature: "mounts"`) does. One with no test fails, so a new feature needs both a row and a
