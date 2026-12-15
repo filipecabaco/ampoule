@@ -50,13 +50,13 @@ jobs:
           pattern: otp*
           path: build/engines
 
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.99.0"
           components: clippy, rustfmt
           targets: wasm32-wasip1-threads
 
-      - uses: Swatinem/rust-cache@v2.9.2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: runner
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -83,17 +83,17 @@ jobs:
           pattern: otp*
           path: build/engines
 
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.99.0"
           targets: wasm32-wasip1-threads
 
-      - uses: Swatinem/rust-cache@v2.9.2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: runner
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: erlef/setup-beam@v1.24.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: "28.5.0.9"
           elixir-version: "1.20.5"
@@ -139,7 +139,7 @@ jobs:
       - name: Make the binaries executable
         run: chmod +x runner/target/release/ampoule*
 
-      - uses: erlef/setup-beam@v1.24.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: "28.5.0.9"
           elixir-version: "1.20.5"
@@ -199,13 +199,13 @@ jobs:
       - name: Make the binaries executable
         run: chmod +x runner/target/release/ampoule*
 
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: matrix.examples == 'rustler'
         with:
           toolchain: "1.99.0"
           targets: wasm32-wasip1-threads
 
-      - uses: erlef/setup-beam@v1.24.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: "28.5.0.9"
           elixir-version: "1.20.5"
@@ -273,12 +273,12 @@ jobs:
       - name: Make the binaries executable
         run: chmod +x runner/target/release/ampoule*
 
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.99.0"
           targets: wasm32-wasip1-threads
 
-      - uses: erlef/setup-beam@v1.24.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{ matrix.otp }}
           elixir-version: ${{ matrix.elixir }}
@@ -313,7 +313,7 @@ jobs:
           pattern: features-*
           path: features
 
-      - uses: erlef/setup-beam@v1.24.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: "28.5.0.9"
           elixir-version: "1.20.5"
