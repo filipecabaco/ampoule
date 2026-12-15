@@ -17,9 +17,6 @@ on:
       features:
         description: Every OTP and Elixir features.exs runs on, with the runner, as a JSON list ("matrix" on Linux, "macos" on macOS)
         value: ${{ jobs.read.outputs.features }}
-      ios-apps:
-        description: Every OTP and Elixir an app is packed with for iOS and booted, with its OTP major, as a JSON list ("matrix")
-        value: ${{ jobs.read.outputs.ios-apps }}
 
 permissions:
   contents: read
@@ -32,7 +29,6 @@ jobs:
       host-otp: ${{ steps.read.outputs.host-otp }}
       host-elixir: ${{ steps.read.outputs.host-elixir }}
       features: ${{ steps.read.outputs.features }}
-      ios-apps: ${{ steps.read.outputs.ios-apps }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +42,5 @@ jobs:
             echo "host-otp=$(jq -r .host.otp versions.json)"
             echo "host-elixir=$(jq -r .host.elixir versions.json)"
             echo "features=$(jq -c '[(.matrix[] + {os: "ubuntu-24.04"}), (.macos[] + {os: "macos-15"})]' versions.json)"
-            echo "ios-apps=$(jq -c '[.matrix[] | . + {major: (.otp | split(".") | .[0])}]' versions.json)"
           } >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"

@@ -23,6 +23,8 @@
 #   test       boot it in a simulator, and check OTP's native code loads
 #   app        pack test/ios_app with the OTP and Elixir on PATH (`--target ios`, against this
 #              runtime) and boot it in a simulator
+#   apps       `app` with each OTP and Elixir of versions.json's "matrix" of this major in turn,
+#              installed into build/beams (what CI runs)
 #
 # Why native ERTS and not the wasm engine: a device forbids starting a child process and mapping
 # executable memory, and wasmtime's interpreter (Pulley) has no shared memory, which the engine's
@@ -42,7 +44,7 @@ Mix.install([{:req, "~> 0.7"}])
 defmodule Ios do
   @root Path.expand("..", __DIR__)
   @steps ~w(sources openssl erts framework)
-  @extra ~w(test app)
+  @extra ~w(test app apps)
 
   # The same sources as scripts/engine.exs, both from versions.json, with the patches each needs.
   @patches %{
@@ -253,17 +255,39 @@ defmodule Ios do
 
   # An Elixir app (test/ios_app) released with the OTP and Elixir on PATH, packed with
   # `ampoule pack --target ios` against this runtime, and booted in the simulator the way an app
-  # boots it: the release's own boot script, with Elixir's CLI. CI runs it for each OTP and Elixir
-  # of versions.json.
+  # boots it: the release's own boot script, with Elixir's CLI.
   defp step(:app, ctx) do
     check_host_otp!(ctx)
+    boot_app(ctx, System.otp_release(), System.version(), [])
+  end
+
+  # `app` with each OTP and Elixir of versions.json's "matrix" of this major, one after another,
+  # whatever runs this script. Each is installed into build/beams from the builds setup-beam
+  # installs (erlef/otp_builds, builds.hex.pm), SHA-256 checked against their lists. CI runs it on
+  # main and nightly, one job per major.
+  defp step(:apps, ctx) do
+    pairs = for p <- @versions["matrix"], p["otp"] |> String.split(".") |> hd() == ctx.major, do: p
+    if pairs == [], do: fail("versions.json's \"matrix\" has no OTP #{ctx.major}")
+
+    for %{"otp" => otp, "elixir" => elixir} <- pairs do
+      boot_app(ctx, otp, elixir, [install_otp(ctx, otp), install_elixir(ctx, elixir)])
+    end
+  end
+
+  # `bins` go first on PATH for the release, so it is built with their OTP and Elixir; empty, the
+  # ones already on PATH.
+  defp boot_app(ctx, otp, elixir, bins) do
     File.exists?(ctx.ampoule) || fail("#{ctx.ampoule} not found: build it with `cargo build --release` in runner/, or pass --ampoule")
+    log("ios_app with OTP #{otp} and Elixir #{elixir}")
     work = Path.join(ios(ctx), "app-otp#{ctx.major}")
     File.rm_rf!(work)
     project = Path.join(work, "ios_app")
     File.mkdir_p!(work)
     File.cp_r!(Path.join(@root, "test/ios_app"), project)
-    cmd!("mix", ~w(release --overwrite), cd: project, env: [{"MIX_ENV", "prod"}])
+    path = Enum.join(bins ++ [System.get_env("PATH")], ":")
+    # System.cmd looks its program up on this script's PATH, not the one it is given.
+    mix = if bins == [], do: "mix", else: Path.join(List.last(bins), "mix")
+    cmd!(mix, ~w(release --overwrite), cd: project, env: [{"MIX_ENV", "prod"}, {"PATH", path}])
 
     out = Path.join(work, "out")
     cmd!(ctx.ampoule, ["pack", Path.join(project, "_build/prod/rel/ios_app"), "--target", "ios", "--out", out], env: [{"AMPOULE_IOS_RUNTIME", runtime(ctx)}])
@@ -277,9 +301,61 @@ defmodule Ios do
 
     # ios_app prints it when it starts (test/ios_app/lib/ios_app/application.ex): ca978112 begins
     # SHA-256("a"), from OTP's crypto NIF linked into the runtime.
-    want = "ios_app booted: OTP #{ctx.major}, Elixir #{System.version()}, sha256 ca978112"
+    want = "ios_app booted: OTP #{ctx.major}, Elixir #{elixir}, sha256 ca978112"
     if not String.contains?(out, want), do: fail("the app did not boot in the simulator (looked for #{inspect(want)}):\n#{out}")
-    log("an Elixir #{System.version()} app on OTP #{System.otp_release()} boots in the simulator")
+    log("an Elixir #{elixir} app on OTP #{otp} boots in the simulator")
+  end
+
+  # OTP `vsn` for macOS on Apple Silicon, from erlef/otp_builds; its bin directory.
+  defp install_otp(ctx, vsn) do
+    tag = "OTP-#{vsn}"
+
+    install(ctx, "otp-#{vsn}", fn ->
+      # ref_name,ref,datetime,sha256,...
+      list = Req.get!("https://raw.githubusercontent.com/erlef/otp_builds/refs/heads/main/builds/aarch64-apple-darwin.csv").body
+      sha = listed_sha256(list, ",", tag) || fail("erlef/otp_builds has no #{tag} for aarch64-apple-darwin")
+      {download(ctx, "https://github.com/erlef/otp_builds/releases/download/#{tag}/#{tag}-macos-arm64.tar.gz", sha), &extract/2}
+    end)
+  end
+
+  # Elixir `vsn` built for this OTP major, from builds.hex.pm; its bin directory.
+  defp install_elixir(ctx, vsn) do
+    build = "v#{vsn}-otp-#{ctx.major}"
+
+    install(ctx, "elixir-#{vsn}-otp-#{ctx.major}", fn ->
+      # build sha1 datetime sha256
+      list = Req.get!("https://builds.hex.pm/builds/elixir/builds.txt").body
+      sha = listed_sha256(list, " ", build) || fail("builds.hex.pm has no Elixir #{build}")
+      # unzip, not :zip: it keeps the scripts' executable bit.
+      {download(ctx, "https://builds.hex.pm/builds/elixir/#{build}.zip", sha), &cmd!("unzip", ["-q", &1, "-d", &2])}
+    end)
+  end
+
+  # The SHA-256 (4th field) of the line for `name` (1st field) in a list of builds.
+  defp listed_sha256(list, sep, name) do
+    Enum.find_value(String.split(list, "\n"), fn line ->
+      case String.split(line, sep) do
+        [^name, _, _, sha | _] -> sha
+        _ -> nil
+      end
+    end)
+  end
+
+  # build/beams/<name>, unpacked from what `fetch` downloads unless there already; its bin directory.
+  defp install(ctx, name, fetch) do
+    dest = Path.join([ctx.build, "beams", name])
+
+    if not File.dir?(Path.join(dest, "bin")) do
+      {archive, unpack} = fetch.()
+      partial = dest <> ".partial"
+      File.rm_rf!(partial)
+      File.mkdir_p!(partial)
+      unpack.(archive, partial)
+      File.rm_rf!(dest)
+      File.rename!(partial, dest)
+    end
+
+    Path.join(dest, "bin")
   end
 
   # ios-test.c linked against the simulator slice of `framework`, at `bin`.

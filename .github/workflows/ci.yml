@@ -47,19 +47,20 @@ jobs:
     with:
       otp: ${{ matrix.otp }}
 
-  # An Elixir app released with each OTP and Elixir of versions.json, packed with
-  # `--target ios` against its major's runtime and booted in a simulator. On main and nightly
-  # only: it is a macOS runner for each, and pull requests already boot each runtime (ios).
+  # An Elixir app released with each OTP and Elixir of versions.json's "matrix", packed with
+  # `--target ios` against its major's runtime and booted in a simulator: one macOS job per major,
+  # which installs each of its OTP and Elixir in turn (`scripts/ios.exs apps`). Nightly and by hand
+  # only: macOS runners are few, and pull requests and main already boot each runtime (ios).
   ios-apps:
     needs: [versions, ios, build]
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.versions.outputs.ios-apps) }}
-    name: ios app (OTP ${{ matrix.otp }}, Elixir ${{ matrix.elixir }})
+        otp: ${{ fromJSON(needs.versions.outputs.majors) }}
+    name: ios apps (OTP ${{ matrix.otp }})
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -70,21 +71,20 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: ios-otp${{ matrix.major }}
-          path: build/ios/otp${{ matrix.major }}
+          name: ios-otp${{ matrix.otp }}
+          path: build/ios/otp${{ matrix.otp }}
 
       - name: Make the binaries executable
         run: chmod +x runner/target/release/ampoule*
 
+      # What runs the script; each app is built with the OTP and Elixir it installs.
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: ${{ matrix.otp }}
-          elixir-version: ${{ matrix.elixir }}
-          version-type: strict
+          otp-version: ${{ needs.versions.outputs.host-otp }}
+          elixir-version: ${{ needs.versions.outputs.host-elixir }}
 
-      - name: Pack the app for iOS and boot it in a simulator
-        timeout-minutes: 15
-        run: elixir scripts/ios.exs app --otp ${{ matrix.major }}
+      - name: Pack the app for iOS with each OTP and Elixir, and boot it in a simulator
+        run: elixir scripts/ios.exs apps --otp ${{ matrix.otp }}
 
   lint:
     needs: engine
