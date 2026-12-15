@@ -143,6 +143,7 @@ fn cli_usage() -> ! {
     std::process::exit(2)
 }
 
+#[derive(Default)]
 struct PackArgs {
     config: Option<PathBuf>,
     out: Option<PathBuf>,
@@ -156,17 +157,7 @@ struct PackArgs {
 }
 
 fn parse_pack_args(args: &[String]) -> Result<PackArgs> {
-    let mut a = PackArgs {
-        config: None,
-        out: None,
-        targets: Vec::new(),
-        stubs: BTreeMap::new(),
-        allow_native: false,
-        env: None,
-        name: None,
-        rest: Vec::new(),
-        positional: Vec::new(),
-    };
+    let mut a = PackArgs::default();
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].clone();
@@ -371,27 +362,7 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
                 format!("the release has native code ({native_list}) to rebuild for wasm, but its Mix project was not found; run `ampoule release` in the project, or pass --allow-native")
             })?;
             let tc = toolchain::Toolchain::locate(Some(source))?;
-            let natives = nif::natives(&stats.foreign_native);
-            let linked = (|| -> Result<_> {
-                let built = nif::build(&project, &mix_env, &natives, &nif_builds, &tc)?;
-                let names = built.iter().map(|b| b.libname.as_str()).collect::<Vec<_>>().join(", ");
-                let cached = cache::dir().map(|d| cache::key(&tc, &built).map(|k| (d, k))).transpose()?;
-                let wasm = match cached.as_ref().and_then(|(d, k)| cache::get(d, k)) {
-                    Some(wasm) => {
-                        eprintln!("==> engine with {} NIF(s) from the cache: {names}", built.len());
-                        wasm
-                    },
-                    None => {
-                        eprintln!("==> linking the engine with {} NIF(s): {names}", built.len());
-                        let wasm = nif::link_engine(&tc, &built, &project.join("_build/ampoule-nif/engine"))?;
-                        if let Some((d, k)) = &cached {
-                            cache::put(d, k, &wasm);
-                        }
-                        wasm
-                    },
-                };
-                Ok((wasm, built.iter().map(|b| b.libname.clone()).collect()))
-            })();
+            let linked = link_nifs(&project, &mix_env, &nif::natives(&stats.foreign_native), &nif_builds, &tc);
             // Whether the build worked or not: the project copy is not left under _build.
             nif::remove_project_copy(&project);
             let (wasm, nifs) = linked?;
@@ -437,6 +408,35 @@ fn pack_release(own: &'static [u8], release: &Path, a: &PackArgs, project: Optio
     }
     eprintln!("==> packed in {:.1}s; run `<binary> help` for its commands", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// The NIFs rebuilt for wasm and linked into the engine, or that engine from the cache; and their
+/// library names.
+fn link_nifs(
+    project: &Path,
+    mix_env: &str,
+    natives: &[nif::NativeLib],
+    builds: &BTreeMap<String, config::NifBuild>,
+    tc: &toolchain::Toolchain,
+) -> Result<(Vec<u8>, Vec<String>)> {
+    let built = nif::build(project, mix_env, natives, builds, tc)?;
+    let names = built.iter().map(|b| b.libname.as_str()).collect::<Vec<_>>().join(", ");
+    let cached = cache::dir().map(|d| cache::key(tc, &built).map(|k| (d, k))).transpose()?;
+    let wasm = match cached.as_ref().and_then(|(d, k)| cache::get(d, k)) {
+        Some(wasm) => {
+            eprintln!("==> engine with {} NIF(s) from the cache: {names}", built.len());
+            wasm
+        },
+        None => {
+            eprintln!("==> linking the engine with {} NIF(s): {names}", built.len());
+            let wasm = nif::link_engine(tc, &built, &project.join("_build/ampoule-nif/engine"))?;
+            if let Some((d, k)) = &cached {
+                cache::put(d, k, &wasm);
+            }
+            wasm
+        },
+    };
+    Ok((wasm, built.iter().map(|b| b.libname.clone()).collect()))
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -835,11 +835,16 @@ fn start_args(m: &Manifest, o: &RunOpts) -> Vec<String> {
     let mut a = release_args(m, "start", "vm.args", tail);
     let pct = o.memory_alarm.or(m.memory_alarm).unwrap_or(config::MEMORY_ALARM);
     if pct > 0 {
-        // An init flag, so before -extra; init evaluates it once the release has booted.
-        let at = a.iter().position(|x| x == "-extra").unwrap_or(a.len());
-        a.splice(at..at, ["-eval".to_string(), config::memory_alarm_eval(pct)]);
+        // init evaluates it once the release has booted.
+        before_extra(&mut a, ["-eval".to_string(), config::memory_alarm_eval(pct)]);
     }
     a
+}
+
+/// Insert init arguments before `-extra`, after which everything is the app's.
+fn before_extra(args: &mut Vec<String>, init: impl IntoIterator<Item = String>) {
+    let at = args.iter().position(|a| a == "-extra").unwrap_or(args.len());
+    args.splice(at..at, init);
 }
 
 /// `eval` and a `[commands]` entry: evaluate `expr` on a non-booted release, with `argv`
@@ -889,7 +894,7 @@ fn main_args(m: &Manifest, main: &str, argv: &[String]) -> Vec<String> {
         tail.extend(argv.iter().map(String::as_str));
     }
     let mut a = release_args(m, "start_clean", "vm.args", &tail);
-    if let Some(at) = a.windows(3).position(|w| w == ["-s", "elixir", "start_cli"]) {
+    if let Some(at) = a.windows(3).position(|w| w == START_CLI) {
         a.drain(at..at + 3);
     }
     a
@@ -900,6 +905,9 @@ fn erl_atom(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// How a release with Elixir starts: Elixir's CLI takes the arguments after `-extra`.
+const START_CLI: [&str; 3] = ["-s", "elixir", "start_cli"];
+
 /// The erl arguments the release's own start script would pass, plus the overlay the runtime
 /// writes to /tmp/.ampoule. Distribution is added by `run_vm` (see `dist`); `vm_args` is the
 /// release's args file (`vm.args`, or `remote.vm.args` for `remote` and `rpc`).
@@ -907,7 +915,7 @@ fn release_args(m: &Manifest, boot: &str, vm_args: &str, tail: &[&str]) -> Vec<S
     let vsn_dir = format!("{APP}/releases/{}", m.vsn);
     let mut a: Vec<String> = vec!["-noshell".into()];
     if m.elixir {
-        a.extend(["-s", "elixir", "start_cli"].map(String::from));
+        a.extend(START_CLI.map(String::from));
     }
     a.extend([
         "-kernel".into(),
@@ -942,7 +950,7 @@ fn client_args(m: &Manifest, target: &str, expr: Option<&str>) -> Vec<String> {
         (None, true) => {
             // iex runs `elixir --erl "-user elixir" +iex`: IEx starts as the user process instead of
             // `elixir start_cli`.
-            if let Some(at) = a.windows(3).position(|w| w == ["-s", "elixir", "start_cli"]) {
+            if let Some(at) = a.windows(3).position(|w| w == START_CLI) {
                 a.splice(at..at + 3, ["-user".to_string(), "elixir".to_string()]);
             }
             a.extend(["-extra", "--no-halt", "+iex", "--remsh", target].map(String::from));
@@ -1114,7 +1122,7 @@ fn private_tmp(o: &RunOpts) -> Result<PathBuf> {
         .find_map(|t| {
             std::fs::create_dir_all(t.join(".ampoule")).ok()?;
             let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(t.join(".ampoule/lock")).ok()?;
-            try_lock(&lock).then_some((t, lock))
+            lock.try_lock().is_ok().then_some((t, lock))
         })
         .context("no private /tmp directory available")?;
     let t = t.canonicalize()?;
@@ -1132,11 +1140,6 @@ fn private_tmp(o: &RunOpts) -> Result<PathBuf> {
 const OWNED_TMP_PREFIX: &str = "ampoule-";
 static OWNED_TMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static OWNED_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
-
-/// An exclusive lock on `f`, without waiting.
-fn try_lock(f: &std::fs::File) -> bool {
-    f.try_lock().is_ok()
-}
 
 extern "C" fn remove_owned_tmp() {
     if let Some(t) = OWNED_TMP.get() {
@@ -1168,7 +1171,7 @@ fn sweep_stale_tmps(base: &Path) {
         }
         let dir = e.path();
         let Ok(lock) = std::fs::OpenOptions::new().write(true).open(dir.join(".ampoule/lock")) else { continue };
-        if try_lock(&lock) {
+        if lock.try_lock().is_ok() {
             remove_unless_crashed(&dir);
         }
     }
@@ -1239,8 +1242,7 @@ fn distribution(
     }
     let mut args = d.args(role, &cookie, std::env::var("ERL_EPMD_PORT").ok().as_deref());
     args.extend(from_vm.keep);
-    let at = vm.erl.iter().position(|a| a == "-extra").unwrap_or(vm.erl.len());
-    vm.erl.splice(at..at, args);
+    before_extra(&mut vm.erl, args);
 
     if let (dist::Role::Node, Some(port)) = (role, d.listen_port()) {
         if !policy.listen.is_empty() && !policy.listen.contains(&port) {
@@ -1315,8 +1317,7 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
         vmargs::add("--vm-args", text, &mut read, &mut vm)?;
     }
     let added = vm.erl.split_off(before);
-    let at = vm.erl.iter().position(|a| a == "-extra").unwrap_or(vm.erl.len());
-    vm.erl.splice(at..at, added);
+    before_extra(&mut vm.erl, added);
     if !vm.dropped.is_empty() {
         eprintln!("ampoule: ignoring VM flags {}", vm.dropped.join(", "));
     }
@@ -1381,10 +1382,8 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
     let reserved = |k: &str| {
         k.starts_with("RELEASE_") || k.starts_with("ERL_") || k.starts_with("AMPOULE_") || matches!(k, "ROOTDIR" | "BINDIR" | "EMU" | "PROGNAME" | "HOME")
     };
-    let mut env: BTreeMap<String, String> = BTreeMap::new();
-    for (k, v) in m.env.iter().chain(defaults.iter()) {
-        env.insert(k.clone(), v.clone());
-    }
+    let mut env = m.env.clone();
+    env.extend(defaults);
     // vars_os: std::env::vars() panics on a variable that is not UTF-8; such variables are skipped.
     env.extend(std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).filter(|(k, _)| !reserved(k)));
     // The app is told where it was started, as `$PWD` in [[mounts]] was, even when nothing set PWD.
@@ -1434,8 +1433,9 @@ fn run_vm(app: &App, o: &RunOpts, erl_args: Vec<String>, defaults: BTreeMap<Stri
         bail!("runtime started twice");
     }
     let spawner = threads::SPAWNER.get().context("runtime not started")?;
-    signals::spawn(spawner.kernel.clone(), signal_set, std::time::Duration::from_secs(o.stop_timeout.unwrap_or(30)))?;
-    idle::watch(spawner.kernel.clone(), std::time::Duration::from_secs(o.stop_timeout.unwrap_or(30)))?;
+    let stop_timeout = std::time::Duration::from_secs(o.stop_timeout.unwrap_or(30));
+    signals::spawn(spawner.kernel.clone(), signal_set, stop_timeout)?;
+    idle::watch(spawner.kernel.clone(), stop_timeout)?;
     Ok(threads::run_main(spawner))
 }
 
