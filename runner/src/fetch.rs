@@ -44,7 +44,7 @@ pub fn runtime(target: &str, version: &str) -> Result<PathBuf> {
     let sums = curl(&format!("{base}/SHA256SUMS"))?;
     let want = expected(&String::from_utf8_lossy(&sums), &name).with_context(|| format!("{name} is not in the SHA256SUMS of ampoule {version}"))?;
     let bytes = curl(&format!("{base}/{name}"))?;
-    let got = hex(&Sha256::digest(&bytes));
+    let got = crate::cache::hex(&Sha256::digest(&bytes));
     if got != want {
         bail!("{name} from {base} does not match its SHA256SUMS entry ({got}, expected {want})");
     }
@@ -73,10 +73,6 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).with_context(|| format!("chmod {}", path.display()))
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

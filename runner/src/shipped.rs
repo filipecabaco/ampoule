@@ -78,7 +78,7 @@ fn extract(k: &Kernel, fs: &RootFs, root: &Path, app: &str) -> R<PathBuf> {
 
 /// `p`, made executable by its owner if the image did not have it so.
 fn executable(p: &Path) -> R<PathBuf> {
-    let io = |e: std::io::Error| errno::from_host(e.raw_os_error().unwrap_or(libc::EIO));
+    let io = |e: std::io::Error| errno::of_io(&e);
     let mode = std::fs::metadata(p).map_err(io)?.permissions().mode() & 0o777;
     if mode & 0o500 != 0o500 {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode | 0o500)).map_err(io)?;

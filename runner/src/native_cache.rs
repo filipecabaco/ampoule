@@ -30,6 +30,8 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use wasmtime::{Engine, Module};
 
+use crate::cache::hex;
+
 /// Engines kept; older ones are removed when a new one is written.
 const KEEP: usize = 4;
 
@@ -79,7 +81,7 @@ pub fn dir(setting: &Setting, writable: &[&Path]) -> Option<PathBuf> {
     let asked = asked(setting, env);
     let dir = match setting {
         Setting::Off => return None,
-        _ if env("AMPOULE_NO_CACHE").is_some_and(|v| !v.is_empty() && v != "0") => return None,
+        _ if crate::cache::disabled() => return None,
         Setting::Dir(d) => d.clone(),
         Setting::Auto => dir_from(env)?,
     };
@@ -345,10 +347,6 @@ fn prune(dir: &Path, keep: usize) {
             let _ = std::fs::remove_file(p);
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

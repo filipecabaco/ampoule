@@ -37,7 +37,7 @@ pub fn native_key(otp: &str, target: &str, compatibility: &[u8]) -> Result<Strin
     field(&mut h, otp.as_bytes());
     field(&mut h, target.as_bytes());
     field(&mut h, compatibility);
-    Ok(hex(h))
+    Ok(hex(&h.finalize()))
 }
 
 /// The compiled engine stored under `key`. It is packed into apps, so it is checked whole.
@@ -70,7 +70,7 @@ pub fn rust_dir(app: &str, krate: &Path, tc: &Toolchain) -> Option<PathBuf> {
 fn rust_dir_in(root: &Path, app: &str, krate: &Path, tc: &Toolchain) -> Option<PathBuf> {
     let mut h = Sha256::new();
     field(&mut h, krate.to_string_lossy().as_bytes());
-    let dir = root.join("rust").join(format!("{app}-{}", &hex(h)[..16]));
+    let dir = root.join("rust").join(format!("{app}-{}", &hex(&h.finalize())[..16]));
     rust_key(tc).and_then(|key| keyed_dir(&dir, &key)).inspect_err(|e| eprintln!("==> not caching the Rust build of {app}: {e}")).ok()
 }
 
@@ -80,7 +80,7 @@ fn rust_key(tc: &Toolchain) -> Result<String> {
     field(&mut h, &std::fs::read(std::env::current_exe()?)?);
     field(&mut h, &std::fs::read(tc.wasi_sdk.join("VERSION")).unwrap_or_default());
     tree(&mut h, &tc.kit.join("ampoule-os"))?;
-    Ok(hex(h))
+    Ok(hex(&h.finalize()))
 }
 
 fn keyed_dir(dir: &Path, key: &str) -> Result<PathBuf> {
@@ -94,10 +94,15 @@ fn keyed_dir(dir: &Path, key: &str) -> Result<PathBuf> {
 }
 
 fn root() -> Option<PathBuf> {
-    if std::env::var_os("AMPOULE_NO_CACHE").is_some_and(|v| v != "0" && !v.is_empty()) {
+    if disabled() {
         return None;
     }
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/ampoule"))
+}
+
+/// `AMPOULE_NO_CACHE` is set, to anything but `0`: no cache is read or written.
+pub fn disabled() -> bool {
+    std::env::var_os("AMPOULE_NO_CACHE").is_some_and(|v| v != "0" && !v.is_empty())
 }
 
 /// Hash of everything `nif::link_engine` reads.
@@ -116,11 +121,12 @@ pub fn key(tc: &Toolchain, nifs: &[BuiltNif]) -> Result<String> {
         field(&mut h, libs.join(",").as_bytes());
         field(&mut h, &std::fs::read(&n.archive)?);
     }
-    Ok(hex(h))
+    Ok(hex(&h.finalize()))
 }
 
-fn hex(h: Sha256) -> String {
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+/// Lowercase hex, as SHA256SUMS and the cache's file names spell a digest.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn tree(h: &mut Sha256, root: &Path) -> Result<()> {
@@ -214,17 +220,13 @@ fn prune(dir: &Path, ext: &str, keep: usize) {
 mod tests {
     use super::{get, get_native, keyed_dir, prune, put, put_native, rust_dir_in, rust_key};
     use crate::toolchain::Toolchain;
+    use crate::TestDir;
     use std::path::Path;
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("ampoule-cache-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
-    }
 
     #[test]
     fn a_stored_engine_comes_back_and_a_damaged_one_does_not() {
-        let d = scratch("roundtrip");
+        let t = TestDir::new("cache-roundtrip");
+        let d = t.0.join("c");
         assert!(get(&d, "k").is_none());
         put(&d, "k", b"\0asm\x01\0\0\0");
         assert_eq!(get(&d, "k").as_deref(), Some(&b"\0asm\x01\0\0\0"[..]));
@@ -233,12 +235,12 @@ mod tests {
         assert!(!d.join("k.wasm").exists());
         // No temporary files are left behind.
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn a_compiled_engine_comes_back_and_a_damaged_one_does_not() {
-        let d = scratch("native");
+        let t = TestDir::new("cache-native");
+        let d = t.0.join("c");
         assert!(get_native(&d, "k").is_none());
         put_native(&d, "k", b"code");
         assert_eq!(get_native(&d, "k").as_deref(), Some(&b"code"[..]));
@@ -247,12 +249,12 @@ mod tests {
         *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&path, bytes).unwrap();
         assert!(get_native(&d, "k").is_none() && !path.exists());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn only_the_most_recently_used_engines_are_kept() {
-        let d = scratch("prune");
+        let t = TestDir::new("cache-prune");
+        let d = t.0.join("c");
         std::fs::create_dir_all(&d).unwrap();
         let now = std::time::SystemTime::now();
         for i in 0..5u64 {
@@ -266,12 +268,12 @@ mod tests {
         let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["3.wasm", "4.wasm", "notes.txt"]);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn a_rust_build_is_kept_under_the_same_key_and_emptied_under_another() {
-        let d = scratch("keyed").join("textkit");
+        let t = TestDir::new("cache-keyed");
+        let d = t.0.join("textkit");
         keyed_dir(&d, "a").unwrap();
         std::fs::write(d.join("built"), b"").unwrap();
         keyed_dir(&d, "a").unwrap();
@@ -279,12 +281,12 @@ mod tests {
         keyed_dir(&d, "b").unwrap();
         assert!(!d.join("built").exists());
         assert_eq!(std::fs::read_to_string(d.join("key")).unwrap(), "b");
-        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn a_rust_build_is_keyed_by_the_ampoule_os_headers_it_compiles_against() {
-        let d = scratch("rust-key");
+        let t = TestDir::new("cache-rust-key");
+        let d = t.0.join("c");
         let tc = Toolchain { wasi_sdk: d.join("wasi-sdk"), kit: d.join("kit") };
         std::fs::create_dir_all(tc.kit.join("ampoule-os")).unwrap();
         std::fs::write(tc.kit.join("ampoule-os/ampoule_os.h"), "int a;").unwrap();
@@ -295,12 +297,12 @@ mod tests {
         assert_eq!(rust_key(&tc).unwrap(), key);
         std::fs::write(tc.kit.join("ampoule-os/ampoule_os.h"), "int b;").unwrap();
         assert_ne!(rust_key(&tc).unwrap(), key);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn each_project_builds_a_rust_nif_in_its_own_dir_or_without_the_cache() {
-        let d = scratch("rust-dir");
+        let t = TestDir::new("cache-rust-dir");
+        let d = t.0.join("c");
         let tc = Toolchain { wasi_sdk: d.join("wasi-sdk"), kit: d.join("kit") };
         std::fs::create_dir_all(tc.kit.join("ampoule-os")).unwrap();
         let (a, b) = (Path::new("/a/_build/ampoule-nif/deps/mdex/native/x"), Path::new("/b/_build/ampoule-nif/deps/mdex/native/x"));
@@ -314,6 +316,5 @@ mod tests {
         let file = d.join("not-a-dir");
         std::fs::write(&file, b"").unwrap();
         assert_eq!(rust_dir_in(&file, "mdex", a, &tc), None);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }
