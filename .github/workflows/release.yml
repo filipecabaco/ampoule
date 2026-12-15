@@ -14,18 +14,23 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    uses: ./.github/workflows/versions.yml
+
   engine:
+    needs: versions
     strategy:
       matrix:
-        otp: ["27", "28", "29"]
+        otp: ${{ fromJSON(needs.versions.outputs.majors) }}
     uses: ./.github/workflows/engine.yml
     with:
       otp: ${{ matrix.otp }}
 
   ios:
+    needs: versions
     strategy:
       matrix:
-        otp: ["27", "28", "29"]
+        otp: ${{ fromJSON(needs.versions.outputs.majors) }}
     uses: ./.github/workflows/ios.yml
     with:
       otp: ${{ matrix.otp }}
@@ -88,7 +93,8 @@ jobs:
         if: matrix.name != 'x86_64-darwin'
         run: |
           dist/ampoule-${{ matrix.name }} version
-          runner/target/${{ matrix.target }}/release/ampoule version | grep "OTP 27, 28, 29"
+          # An engine for every OTP major of versions.json.
+          runner/target/${{ matrix.target }}/release/ampoule version | grep "OTP $(jq -r '.otp | keys | join(", ")' versions.json)"
 
       - uses: actions/upload-artifact@v7
         with:

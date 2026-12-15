@@ -40,32 +40,26 @@ defmodule Engine do
     "arm64-linux" => "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
     "x86_64-linux" => "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
   }
-  # The OTP majors an engine can be built from, and the patches each needs. The SHA-256 is the one
-  # OTP publishes in its release's SHA256.txt. OTP 29 has crypto-static.patch's fix
-  # already. ycf-cross.patch skips OTP 27's wasm build of yielding_c_fun, a build tool that needs
-  # setjmp there: the cross build runs the host's copy. hostname-domain.patch keeps OTP 27 from
-  # looking its host name up at boot with a program a packed app does not have. prim-tty-wasi.patch
-  # gives prim_tty raw mode: termios through the runtime and a built-in terminal description.
-  @otps %{
-    "27" => %{
-      vsn: "27.3.4.21",
-      sha256: "4bb23047fde3ee05acf6c3285e71aca8a601d01f970a51cc09d92b216423e989",
-      patches: ~w(erts-wasi prim-tty-wasi crypto-static ycf-cross hostname-domain)
-    },
-    "28" => %{
-      vsn: "28.5.0.9",
-      sha256: "3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c",
-      patches: ~w(erts-wasi prim-tty-wasi crypto-static)
-    },
-    "29" => %{
-      vsn: "29.2",
-      sha256: "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
-      patches: ~w(erts-wasi prim-tty-wasi)
-    }
+  # The OTP majors an engine can be built from: their versions and SHA-256s (the ones OTP publishes
+  # in its release's SHA256.txt) are in versions.json, which CI's matrices read too; the patches
+  # each needs are here. OTP 29 has crypto-static.patch's fix already. ycf-cross.patch skips OTP
+  # 27's wasm build of yielding_c_fun, a build tool that needs setjmp there: the cross build runs
+  # the host's copy. hostname-domain.patch keeps OTP 27 from looking its host name up at boot with
+  # a program a packed app does not have. prim-tty-wasi.patch gives prim_tty raw mode: termios
+  # through the runtime and a built-in terminal description.
+  @patches %{
+    "27" => ~w(erts-wasi prim-tty-wasi crypto-static ycf-cross hostname-domain),
+    "28" => ~w(erts-wasi prim-tty-wasi crypto-static),
+    "29" => ~w(erts-wasi prim-tty-wasi)
   }
-  @default_otp "28"
-  @openssl "3.5.9"
-  @openssl_sha256 "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+  @versions @root |> Path.join("versions.json") |> File.read!() |> :json.decode()
+  @otps Map.new(@versions["otp"], fn {major, o} ->
+          patches = Map.get(@patches, major) || raise "versions.json has OTP #{major}: give it a patch list in scripts/engine.exs"
+          {major, %{vsn: o["vsn"], sha256: o["sha256"], patches: patches}}
+        end)
+  @default_otp @versions["host"]["otp"] |> String.split(".") |> hd()
+  @openssl @versions["openssl"]["vsn"]
+  @openssl_sha256 @versions["openssl"]["sha256"]
 
   # wasi-libc emulates these POSIX pieces behind feature macros; ERTS, OpenSSL and NIFs all use them.
   @emulated ~w(-D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_GETPID)

@@ -20,3 +20,8 @@ There is a runtime for each OTP major, 27, 28 and 29. Packing downloads the app'
 own release into `~/.cache/ampoule` the first time, checked against its `SHA256SUMS`.
 `AMPOULE_IOS_RUNTIME` points at another: `scripts/ios.exs` builds one into `build/ios/otp<major>`. Only OTP's own native code runs there:
 a release with other NIFs is refused unless `--allow-native`, which leaves them out.
+
+A release built with any OTP of the runtime's major works, `28.0` as well as `28.5.0.10`: the
+runtime carries the `crypto.beam` that matches its crypto NIF, and packing puts it in place of the
+release's, since the NIF's functions change between patch releases. CI boots an app built with each
+OTP and Elixir it tests.

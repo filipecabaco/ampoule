@@ -196,16 +196,57 @@ mod tests {
         }
     }
 
-    /// scripts/ios.exs builds its runtimes from the engines' OTP versions and OpenSSL.
+    /// The engines and the iOS runtimes are built from versions.json's OTP and OpenSSL, which CI's
+    /// matrices read too: neither script pins its own.
     #[test]
-    fn ios_pins_match_engine_script() {
-        let ios = include_str!("../../scripts/ios.exs");
-        let pins = |l: &&str| ["vsn: \"", "sha256: \"", "@openssl \"", "@openssl_sha256 \""].iter().any(|p| l.starts_with(p));
-        let engine: Vec<_> = include_str!("../../scripts/engine.exs").lines().map(str::trim).filter(pins).collect();
-        assert!(engine.len() >= 4, "{engine:?}");
-        for pin in engine {
-            assert!(ios.contains(pin.trim_end_matches(',')), "{pin} differs from scripts/engine.exs");
+    fn the_build_scripts_take_their_versions_from_versions_json() {
+        for (name, script) in [("engine.exs", include_str!("../../scripts/engine.exs")), ("ios.exs", include_str!("../../scripts/ios.exs"))] {
+            assert!(script.contains("\"versions.json\""), "scripts/{name} does not read versions.json");
+            let pinned = script.lines().map(str::trim).find(|l| ["vsn: \"", "@openssl \"", "@openssl_sha256 \""].iter().any(|p| l.starts_with(p)));
+            assert_eq!(pinned, None, "scripts/{name} pins a version of its own");
         }
+    }
+
+    /// Every OTP CI tests a release with, and the host it builds with, has an engine and an iOS
+    /// runtime: a matrix entry of another major would test what no release ships.
+    #[test]
+    fn every_otp_tested_has_an_engine() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../versions.json")).unwrap();
+        let majors = v["otp"].as_object().unwrap();
+        assert!(!majors.is_empty());
+        let tested = v["matrix"].as_array().unwrap().iter().chain(v["macos"].as_array().unwrap()).chain([&v["host"]]);
+        for entry in tested {
+            let otp = entry["otp"].as_str().unwrap();
+            let major = otp.split('.').next().unwrap();
+            assert!(majors.contains_key(major), "versions.json tests OTP {otp}, which has no engine (\"otp\".\"{major}\")");
+            assert!(entry["elixir"].as_str().is_some_and(|e| !e.is_empty()), "versions.json: {entry} has no Elixir");
+        }
+    }
+
+    /// The workflows read their OTP and Elixir from versions.json (.github/workflows/versions.yml),
+    /// and mise.toml, what a contributor builds with, is its host.
+    #[test]
+    fn the_workflows_and_mise_take_their_versions_from_versions_json() {
+        let workflows = [
+            ("ci.yml", include_str!("../../.github/workflows/ci.yml")),
+            ("release.yml", include_str!("../../.github/workflows/release.yml")),
+            ("engine.yml", include_str!("../../.github/workflows/engine.yml")),
+            ("ios.yml", include_str!("../../.github/workflows/ios.yml")),
+        ];
+        for (name, workflow) in workflows {
+            let pinned = workflow
+                .lines()
+                .map(str::trim)
+                .find(|l| ["otp-version: \"", "elixir-version: \"", "otp: [\""].iter().any(|p| l.starts_with(p)) || l.contains("OTP 27, "));
+            assert_eq!(pinned, None, ".github/workflows/{name} pins a version of its own");
+        }
+
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../versions.json")).unwrap();
+        let mise = include_str!("../../mise.toml");
+        let (otp, elixir) = (v["host"]["otp"].as_str().unwrap(), v["host"]["elixir"].as_str().unwrap());
+        let major = otp.split('.').next().unwrap();
+        assert!(mise.contains(&format!("erlang = \"{otp}\"")), "mise.toml's erlang is not versions.json's host OTP {otp}");
+        assert!(mise.contains(&format!("elixir = \"{elixir}-otp-{major}\"")), "mise.toml's elixir is not versions.json's host Elixir {elixir}");
     }
 
     #[test]

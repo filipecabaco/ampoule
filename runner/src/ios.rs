@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! <out>/<name>-ios/
-//!   release/                the release, pruned and stripped as for a binary: no ERTS, no host native code
+//!   release/                the release, pruned and stripped as for a binary: no ERTS, no host native code,
+//!                           and the runtime's crypto.beam, which matches its crypto NIF
 //!   liberlang.xcframework/  ERTS, OTP's static NIFs (crypto, asn1) and OpenSSL, for devices and the simulator
 //!   runtime.json            what the runtime was built from (OTP, ERTS, OpenSSL, minimum iOS)
 //! ```
@@ -71,10 +72,41 @@ pub fn pack(release: &Path, info: &ReleaseInfo, allow_native: bool, out_dir: &Pa
         eprintln!("==> warning: {} is {}; an iOS app cannot start programs", path.trim_start_matches('/'), program.describe());
     }
 
+    overlay_crypto(&out.join("release"), runtime, manifest["otp"].as_str().unwrap_or("its OTP"))?;
     copy_dir(&runtime.join("liberlang.xcframework"), &out.join("liberlang.xcframework"))?;
     std::fs::copy(runtime.join("runtime.json"), out.join("runtime.json"))?;
     eprintln!("==> {} {} for iOS: {} files, {:.1} MiB, on ERTS {erts}", info.name, info.vsn, stats.files, stats.bytes as f64 / 1_048_576.0);
     Ok(out)
+}
+
+/// Put the runtime's crypto.beam in place of the release's. OTP's crypto NIF, linked into the
+/// runtime, changes between patch releases, and a crypto.beam from another patch than the
+/// runtime's fails to load against it ("Function not found"). The wasm engine does the same.
+fn overlay_crypto(release: &Path, runtime: &Path, otp: &str) -> Result<()> {
+    let Ok(apps) = std::fs::read_dir(release.join("lib")) else { return Ok(()) };
+    let mut beams = Vec::new();
+    for app in apps {
+        let app = app?;
+        let beam = app.path().join("ebin/crypto.beam");
+        if app.file_name().to_string_lossy().starts_with("crypto-") && beam.is_file() {
+            beams.push(beam);
+        }
+    }
+    if beams.is_empty() {
+        return Ok(());
+    }
+    let ours = runtime.join("crypto.beam");
+    if !ours.is_file() {
+        eprintln!(
+            "==> warning: the iOS runtime has no crypto.beam (it predates it), so the release's own is kept: it loads only if the release was built with OTP {otp}"
+        );
+        return Ok(());
+    }
+    for beam in beams {
+        std::fs::remove_file(&beam)?;
+        std::fs::copy(&ours, &beam).with_context(|| format!("copying {} to {}", ours.display(), beam.display()))?;
+    }
+    Ok(())
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -105,9 +137,10 @@ mod tests {
 
     fn release(dir: &Path) -> PathBuf {
         let rel = dir.join("rel");
-        for d in ["bin", "erts-16.4/bin", "lib/app-1/ebin", "lib/crypto-5.6/priv/lib", "releases/1"] {
+        for d in ["bin", "erts-16.4/bin", "lib/app-1/ebin", "lib/crypto-5.6/ebin", "lib/crypto-5.6/priv/lib", "releases/1"] {
             std::fs::create_dir_all(rel.join(d)).unwrap();
         }
+        std::fs::write(rel.join("lib/crypto-5.6/ebin/crypto.beam"), b"FOR1 the release's").unwrap();
         std::fs::write(rel.join("bin/app"), b"#!/bin/sh\n").unwrap();
         std::fs::write(rel.join("erts-16.4/bin/beam.smp"), b"\xcf\xfa\xed\xfe").unwrap();
         std::fs::write(rel.join("lib/app-1/ebin/app.app"), b"{application, app, []}.").unwrap();
@@ -129,6 +162,23 @@ mod tests {
         assert!(!rel.join("bin").exists() && !rel.join("erts-16.4").exists());
         assert!(!rel.join("lib/crypto-5.6/priv/lib/crypto.so").exists());
         assert!(out.join("liberlang.xcframework/ios-arm64/liberlang.a").is_file() && out.join("runtime.json").is_file());
+    }
+
+    #[test]
+    fn the_runtimes_crypto_beam_replaces_the_releases() {
+        let dir = crate::TestDir::new("ios-crypto");
+        let rel = release(&dir.0);
+        let rt = runtime(&dir.0, "16.4.0.4");
+        let beam = |out: &Path| std::fs::read(out.join("release/lib/crypto-5.6/ebin/crypto.beam")).unwrap();
+
+        // A runtime from before it shipped crypto.beam: the release's is kept.
+        let out = pack(&rel, &info(), false, &dir.0.join("out"), &rt).unwrap();
+        assert_eq!(beam(&out), b"FOR1 the release's");
+
+        std::fs::write(rt.join("crypto.beam"), b"FOR1 the runtime's").unwrap();
+        let out = pack(&rel, &info(), false, &dir.0.join("out"), &rt).unwrap();
+        assert_eq!(beam(&out), b"FOR1 the runtime's");
+        assert_eq!(std::fs::read(rel.join("lib/crypto-5.6/ebin/crypto.beam")).unwrap(), b"FOR1 the release's");
     }
 
     #[test]
