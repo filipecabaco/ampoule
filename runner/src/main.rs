@@ -833,10 +833,16 @@ fn packed_mount(mount: &config::Mount, host_home: &str, var: impl Fn(&str) -> Op
     Ok((path, kernel::normalize(&guest), mount.ro))
 }
 
-/// `start`'s erl arguments: the release booted in `--mode` (embedded by default, as `mix release`),
-/// with the memory alarm unless it is off, and the memory report when one is asked for.
+/// `start`'s erl arguments: the release booted in `--mode`, else ampoule.toml's `mode` (embedded by
+/// default, as `mix release`), with the memory alarm unless it is off, and the memory report when one
+/// is asked for.
 fn start_args(m: &Manifest, o: &RunOpts) -> Vec<String> {
-    let mode = o.mode.unwrap_or("embedded");
+    let packed = match m.mode.as_deref() {
+        Some("interactive") => Some("interactive"),
+        Some("embedded") => Some("embedded"),
+        _ => None,
+    };
+    let mode = o.mode.or(packed).unwrap_or("embedded");
     let tail: &[&str] = if m.elixir { &["-mode", mode, "-extra", "--no-halt"] } else { &["-mode", mode] };
     let mut a = release_args(m, "start", "vm.args", tail);
     let pct = o.memory_alarm.or(m.memory_alarm).unwrap_or(config::MEMORY_ALARM);
@@ -1553,6 +1559,11 @@ mod tests {
         // Still init flags, before -extra.
         let at = |x: &str| interactive.iter().position(|a| a == x).unwrap();
         assert!(at("-mode") < at("-extra") && at("-eval") < at("-extra"));
+        // ampoule.toml's mode applies, and --mode (or AMPOULE_MODE) still wins over it.
+        let packed = Manifest::new(&rel, Config { mode: Some("interactive".into()), ..Config::default() });
+        assert_eq!(mode(&start_args(&packed, &RunOpts::default())).as_deref(), Some("interactive"));
+        let asked = start_args(&packed, &RunOpts { mode: Some("embedded"), ..RunOpts::default() });
+        assert_eq!(mode(&asked).as_deref(), Some("embedded"));
     }
 
     #[test]

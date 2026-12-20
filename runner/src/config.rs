@@ -7,6 +7,7 @@
 //! idle_stop = "5m"               # `start` stops the VM after this long without connections
 //! restart = "on-failure"         # `start` starts the VM again when it fails (crash, out of memory)
 //! memory_alarm = 80              # set system_memory_high_watermark at this % of the VM's memory limit
+//! mode = "interactive"           # `start` loads each module on first use, not all at boot ("embedded", the default)
 //! native_cache = "off"           # keep the compiled engine between starts: "auto" (default), "off", or a directory
 //! home = "host"                  # the app's home is the host's HOME, not its private /tmp
 //! main = "MyCli.main"             # `<binary> ARGS...` calls it; the runtime's commands move behind `--vm`
@@ -314,6 +315,10 @@ pub struct Config {
     /// The share of the memory limit, in percent, at which `start` raises the memory alarm (0: never).
     #[serde(default)]
     pub memory_alarm: Option<u8>,
+    /// `start`'s code loading: "embedded" (the default, as `mix release`: every module at boot) or
+    /// "interactive" (each on first use: a smaller VM for an app that uses little of what it ships).
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Where the compiled engine is kept between starts: "auto", "off" or a directory (`native_cache`).
     #[serde(default)]
     pub native_cache: Option<String>,
@@ -366,6 +371,9 @@ impl Config {
         }
         if cfg.memory_alarm.is_some_and(|p| p > 100) {
             bail!("{}: memory_alarm is a percentage (0-100)", path.display());
+        }
+        if let Some(m) = cfg.mode.as_deref().filter(|m| !matches!(*m, "embedded" | "interactive")) {
+            bail!("{}: mode is \"embedded\" or \"interactive\", not {m:?}", path.display());
         }
         for step in &cfg.serve {
             let c = match step {
@@ -516,6 +524,9 @@ pub struct Manifest {
     /// `memory_alarm` from ampoule.toml.
     #[serde(default)]
     pub memory_alarm: Option<u8>,
+    /// `mode` from ampoule.toml.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// `native_cache` from ampoule.toml.
     #[serde(default)]
     pub native_cache: Option<String>,
@@ -554,6 +565,7 @@ impl Manifest {
             idle_stop: cfg.idle_stop,
             restart: cfg.restart,
             memory_alarm: cfg.memory_alarm,
+            mode: cfg.mode,
             native_cache: cfg.native_cache,
             home: cfg.home,
             mounts: cfg.mounts,
@@ -665,6 +677,13 @@ mod tests {
     #[test]
     fn config_rejects_a_memory_alarm_above_100() {
         assert!(load("memory_alarm = 150\n").is_err() && load("memory_alarm = 75\nrestart = \"on-failure\"\n").is_ok());
+    }
+
+    #[test]
+    fn config_reads_only_the_two_modes() {
+        assert_eq!(load("mode = \"interactive\"\n").unwrap().mode.as_deref(), Some("interactive"));
+        assert!(load("mode = \"embedded\"\n").is_ok() && load("mode = \"lazy\"\n").is_err());
+        assert_eq!(load("").unwrap().mode, None);
     }
 
     #[test]

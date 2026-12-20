@@ -13,6 +13,7 @@ vm_args = "+S :4 +SDio 2"        # VM flags as in vm.args, after the release's o
 idle_stop = "5m"                 # stop the VM after 5 minutes without connections
 restart = "on-failure"           # start the VM again when it fails (a crash, out of memory)
 memory_alarm = 80                # memory alarm at this % of the VM's memory limit (0: off)
+mode = "interactive"             # `start` loads each module on first use (default: "embedded", all at boot)
 native_cache = "auto"            # keep the compiled engine between starts: "auto", "off", or a directory
 home = "host"                    # the app's home is the host's HOME (default: "private", its /tmp)
 main = "MyCli.main"              # `<binary> ARGS...` runs the app's own command line
@@ -144,3 +145,10 @@ not build. A release with no NIFs, or one packed with `--allow-native`, rebuilds
 
 These tune `start`: see [Stopping when idle](runtime.md#stopping-when-idle), [Memory and
 restarts](runtime.md#memory-and-restarts) and [The engine cache](runtime.md#the-engine-cache).
+
+## `mode`
+
+`start`'s code loading. `"embedded"` (the default, as `mix release`) loads every module at boot;
+`"interactive"` loads each the first time it is called, so an app that uses little of what it
+ships starts sooner and holds less code. `--mode` or `AMPOULE_MODE` overrides it for one run.
+`-mode` in `vm_args` has no effect: `start` sets the mode itself.

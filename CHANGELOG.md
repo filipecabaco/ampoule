@@ -5,6 +5,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `mode` in ampoule.toml: `start`'s code loading, `"embedded"` (the default) or `"interactive"`,
+  packed with the app instead of set on every run. `--mode` and `AMPOULE_MODE` still override it.
+
 ## [0.1.22] - 2026-12-20
 
 ### Added
