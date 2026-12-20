@@ -60,6 +60,21 @@ alarm can come up to 5 seconds late. It catches memory that grows, not a single 
 jumps past the limit. `/proc/meminfo` reports the limit as `MemTotal`, as a container's cgroup limit
 shows, for code that sizes itself from it.
 
+### The memory report
+
+To see what fills the VM's memory, `--memory-report SECS` (`AMPOULE_MEMORY_REPORT`) prints one line
+on stderr every `SECS` seconds while `start` runs:
+
+```console
+$ ./my_app --memory-report 5 start
+ampoule: memory MiB total=50.4 peak=50.4 processes=13.3 binary=0.0 code=5.5 ets=0.5 atom=0.3 system=37.1; largest: code_server 0.3, application_controller 0.0, logger 0.0
+```
+
+The parts are `erlang:memory()`'s. `peak` is the highest `total` of any report so far, which is
+what to aim at: the wasm memory never shrinks, so the most the VM reaches is what it keeps. The
+last part names the three processes that hold the most, by registered name or initial call. The
+line bypasses `logger`, so the app's log level doesn't hide it. It's off by default.
+
 ### Restarting
 
 With `restart = "on-failure"` (or `--restart on-failure`), `start` runs the VM as a child and starts

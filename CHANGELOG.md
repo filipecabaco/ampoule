@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `--memory-report SECS` (`AMPOULE_MEMORY_REPORT`): with `start`, a line on stderr every `SECS`
+  seconds with where the VM's memory goes (`erlang:memory()`'s parts, the peak, and the three
+  processes that hold the most). Off by default.
+
 ### Changed
 
 - The compiled-engine cache keys on every setting the engine is compiled under (wasmtime's

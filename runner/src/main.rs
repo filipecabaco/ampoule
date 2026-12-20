@@ -453,6 +453,8 @@ struct RunOpts {
     idle_stop: Option<String>,
     restart: Option<bool>,
     memory_alarm: Option<u8>,
+    /// With `start`, report where the VM's memory goes every this many seconds (0 or unset: never).
+    memory_report: Option<u32>,
     /// Where the compiled engine is kept (`native_cache`); over the packed `native_cache`.
     native_cache: Option<native_cache::Setting>,
     vm_args: Option<String>,
@@ -518,6 +520,7 @@ fn app_usage(m: &Manifest) -> ! {
          \n  --idle-stop TIME       AMPOULE_IDLE_STOP    with `start`, stop the VM after TIME without connections (300, 90s, 5m, 1h) and start it again on the next one\
          \n  --restart MODE         AMPOULE_RESTART      with `start`, on-failure: start the VM again when it fails (a crash, out of memory); off (default)\
          \n  --memory-alarm PCT     AMPOULE_MEMORY_ALARM with `start`, set the system_memory_high_watermark alarm at PCT% of the memory limit (default: 80; 0: off)\
+         \n  --memory-report SECS   AMPOULE_MEMORY_REPORT with `start`, print where the VM's memory goes every SECS seconds, on stderr (default: 0, off)\
          \n  --native-cache WHERE   AMPOULE_NATIVE_CACHE where the compiled engine is kept between starts: auto (default), off, or a directory\
          \n  --stop-timeout SECS    AMPOULE_STOP_TIMEOUT how long SIGTERM/SIGINT wait for a clean stop (default: 30)\
          \n  --node NAME            RELEASE_NODE         run `start` as a distributed node: NAME or NAME@HOST\
@@ -619,6 +622,7 @@ fn apply_opt(o: &mut RunOpts, key: &str, v: &str) -> Result<()> {
             }
             o.memory_alarm = Some(pct);
         },
+        "memory-report" => o.memory_report = Some(v.parse().with_context(|| format!("bad number of seconds {v}"))?),
         "idle-stop" => {
             idle::parse_duration(v)?;
             o.idle_stop = Some(v.to_string());
@@ -650,6 +654,7 @@ const ENV_OPTS: &[(&str, &str)] = &[
     ("AMPOULE_IDLE_STOP", "idle-stop"),
     ("AMPOULE_RESTART", "restart"),
     ("AMPOULE_MEMORY_ALARM", "memory-alarm"),
+    ("AMPOULE_MEMORY_REPORT", "memory-report"),
     ("AMPOULE_NATIVE_CACHE", "native-cache"),
     ("AMPOULE_STOP_TIMEOUT", "stop-timeout"),
     ("AMPOULE_TMP", "tmp"),
@@ -829,7 +834,7 @@ fn packed_mount(mount: &config::Mount, host_home: &str, var: impl Fn(&str) -> Op
 }
 
 /// `start`'s erl arguments: the release booted in `--mode` (embedded by default, as `mix release`),
-/// with the memory alarm unless it is off.
+/// with the memory alarm unless it is off, and the memory report when one is asked for.
 fn start_args(m: &Manifest, o: &RunOpts) -> Vec<String> {
     let mode = o.mode.unwrap_or("embedded");
     let tail: &[&str] = if m.elixir { &["-mode", mode, "-extra", "--no-halt"] } else { &["-mode", mode] };
@@ -838,6 +843,9 @@ fn start_args(m: &Manifest, o: &RunOpts) -> Vec<String> {
     if pct > 0 {
         // init evaluates it once the release has booted.
         before_extra(&mut a, ["-eval".to_string(), config::memory_alarm_eval(pct)]);
+    }
+    if let Some(secs) = o.memory_report.filter(|&s| s > 0) {
+        before_extra(&mut a, ["-eval".to_string(), config::memory_report_eval(secs)]);
     }
     a
 }
@@ -1545,6 +1553,23 @@ mod tests {
         // Still init flags, before -extra.
         let at = |x: &str| interactive.iter().position(|a| a == x).unwrap();
         assert!(at("-mode") < at("-extra") && at("-eval") < at("-extra"));
+    }
+
+    #[test]
+    fn start_reports_memory_only_when_asked() {
+        let rel = ReleaseInfo { name: "app".into(), vsn: "0.1.0".into(), erts_vsn: "16.4".into(), elixir: true };
+        let m = Manifest::new(&rel, Config::default());
+        let reports = |a: &[String]| a.iter().filter(|x| x.contains("ampoule_memory_report")).count();
+        assert_eq!(reports(&start_args(&m, &RunOpts::default())), 0);
+        assert_eq!(reports(&start_args(&m, &RunOpts { memory_report: Some(0), ..RunOpts::default() })), 0);
+        let a = start_args(&m, &RunOpts { memory_report: Some(5), ..RunOpts::default() });
+        assert_eq!(reports(&a), 1);
+        let at = |x: &str| a.iter().position(|y| y.contains(x)).unwrap();
+        assert!(at("ampoule_memory_report") < at("-extra") && a.iter().any(|x| x.contains("after 5000 ->")));
+        let mut o = RunOpts::default();
+        apply_opt(&mut o, "memory-report", "10").unwrap();
+        assert_eq!(o.memory_report, Some(10));
+        assert!(apply_opt(&mut o, "memory-report", "ten").is_err() && apply_opt(&mut o, "memory-report", "-1").is_err());
     }
 
     #[test]
