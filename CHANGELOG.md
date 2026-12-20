@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-20
+
 ### Added
 
 - `--memory-report SECS` (`AMPOULE_MEMORY_REPORT`): with `start`, a line on stderr every `SECS`
