@@ -443,6 +443,41 @@ end))."#
     )
 }
 
+/// An `-eval` for `start`: every `secs` seconds, one line on standard error with where the VM's
+/// memory goes, in MiB, as `erlang:memory()` splits it, and the three processes that hold the most.
+/// For finding what to cut in an app's memory: the wasm memory never shrinks, so the most the VM
+/// reaches is what it keeps.
+///
+/// `peak` is the most `total` has been at any report. The line goes to standard error and not
+/// through `logger`, whose level the app's config may set above it. Process names come from
+/// `registered_name`, or the initial call for an unregistered one.
+pub fn memory_report_eval(secs: u32) -> String {
+    let ms = u64::from(secs) * 1000;
+    format!(
+        r#"Mib = fun(B) -> io_lib:format("~.1f", [B / 1048576]) end,
+Name = fun(P) ->
+    case erlang:process_info(P, [registered_name, initial_call]) of
+        [{{registered_name, N}}, _] when is_atom(N) -> atom_to_list(N);
+        [_, {{initial_call, {{M, F, A}}}}] -> io_lib:format("~p", [{{M, F, A}}]);
+        _ -> pid_to_list(P)
+    end
+end,
+Top = fun() ->
+    Ps = [{{B, P}} || P <- erlang:processes(), {{memory, B}} <- [erlang:process_info(P, memory)]],
+    [io_lib:format("~s ~s", [Name(P), Mib(B)]) || {{B, P}} <- lists:sublist(lists:reverse(lists:sort(Ps)), 3)]
+end,
+Report = fun Loop(Peak) ->
+    M = erlang:memory(),
+    T = proplists:get_value(total, M),
+    P = max(Peak, T),
+    Parts = [io_lib:format("~s=~s", [K, Mib(proplists:get_value(K, M))]) || K <- [processes, binary, code, ets, atom, system]],
+    io:format(standard_error, "ampoule: memory MiB total=~s peak=~s ~s; largest: ~s~n", [Mib(T), Mib(P), lists:join(" ", Parts), lists:join(", ", Top())]),
+    receive after {ms} -> Loop(P) end
+end,
+register(ampoule_memory_report, spawn(fun() -> Report(0) end))."#
+    )
+}
+
 /// Embedded in every packed binary (JSON), next to the release's files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {

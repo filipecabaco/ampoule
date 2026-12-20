@@ -47,6 +47,7 @@ the command.
 | `--vm-args FLAGS` | `AMPOULE_VM_ARGS` | VM flags written as in `vm.args`, e.g. `"+S :4 +SDio 2"` |
 | `--restart MODE` | `AMPOULE_RESTART` | with `start`, `on-failure` starts the VM again when it fails, out of memory included (default: `off`; see [Memory and restarts](runtime.md#memory-and-restarts)) |
 | `--memory-alarm PCT` | `AMPOULE_MEMORY_ALARM` | with `start`, set the `system_memory_high_watermark` alarm at `PCT`% of the memory limit (default: 80; 0 turns it off) |
+| `--memory-report SECS` | `AMPOULE_MEMORY_REPORT` | with `start`, print where the VM's memory goes every `SECS` seconds, on stderr (default: 0, off; see [The memory report](runtime.md#the-memory-report)) |
 | `--idle-stop TIME` | `AMPOULE_IDLE_STOP` | with `start`, stop the VM after `TIME` without connections and start it again on the next one (`300`, `90s`, `5m`, `1h`; see [Stopping when idle](runtime.md#stopping-when-idle)) |
 | `--stop-timeout SECS` | `AMPOULE_STOP_TIMEOUT` | how long SIGTERM and SIGINT wait for a clean stop (default: 30) |
 | `--node NAME` | `RELEASE_NODE` | run `start` as a distributed node, `NAME` or `NAME@HOST` (see [Clustering](../guides/cluster.md)) |
