@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-21
+
 ### Added
 
 - `mode` in ampoule.toml: `start`'s code loading, `"embedded"` (the default) or `"interactive"`,
