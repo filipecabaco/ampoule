@@ -43,7 +43,7 @@ the command.
 | `--allow-exec PROGS` | `AMPOULE_ALLOW_EXEC` | host programs the app may start, e.g. `git,/bin/sh`, or `*` for everything on `PATH` (replaces `[process] allow`; see [Host programs](sandbox.md#host-programs)) |
 | `--memory-max SIZE` | `AMPOULE_MEMORY_MAX` | cap the VM's memory, e.g. `512M`, `2G` |
 | `--schedulers N` | `AMPOULE_SCHEDULERS` | scheduler threads (default: `+S` in the VM flags, else host cores) |
-| `--mode MODE` | `AMPOULE_MODE` | `start`'s code loading: `embedded` (default, every module at boot) or `interactive` (each on first use: less memory for an app that uses little of what it ships) |
+| `--mode MODE` | `AMPOULE_MODE` | `start`'s code loading: `embedded` (default, every module at boot) or `interactive` (each on first use: less memory for an app that uses little of what it ships); overrides `mode` in ampoule.toml |
 | `--vm-args FLAGS` | `AMPOULE_VM_ARGS` | VM flags written as in `vm.args`, e.g. `"+S :4 +SDio 2"` |
 | `--restart MODE` | `AMPOULE_RESTART` | with `start`, `on-failure` starts the VM again when it fails, out of memory included (default: `off`; see [Memory and restarts](runtime.md#memory-and-restarts)) |
 | `--memory-alarm PCT` | `AMPOULE_MEMORY_ALARM` | with `start`, set the `system_memory_high_watermark` alarm at `PCT`% of the memory limit (default: 80; 0 turns it off) |

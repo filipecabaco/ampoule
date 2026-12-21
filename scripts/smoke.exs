@@ -23,6 +23,8 @@ defmodule Smoke do
     work = Path.join(@root, "build/smoke")
     File.rm_rf!(work)
     File.cp_r!(Path.join(@root, "test/fixture"), work)
+    # Packed with `start` in interactive mode, which "start uses ampoule.toml's mode" checks.
+    File.write!(Path.join(work, "ampoule.toml"), "mode = \"interactive\"\n")
 
     env = [
       {"MIX_ENV", "prod"},
@@ -50,6 +52,11 @@ defmodule Smoke do
     step("memory freed after a spike goes back to the host", fn -> spike(app, work) end)
 
     step("serves TCP and stops cleanly on SIGTERM", fn -> serve_and_stop(app, work) end)
+
+    step("start uses ampoule.toml's mode, and --mode overrides it", fn ->
+      assert(started_mode(app, []) == "interactive", "`start` did not boot in ampoule.toml's mode")
+      assert(started_mode(app, ["--mode", "embedded"]) == "embedded", "--mode did not override ampoule.toml's mode")
+    end)
 
     unless opts[:keep], do: File.rm_rf!(work)
     IO.puts(IO.ANSI.green() <> "smoke: all passed" <> IO.ANSI.reset())
@@ -92,6 +99,28 @@ defmodule Smoke do
     assert(status == 0, "exit status #{status} after SIGTERM:\n#{out}")
     assert(out =~ "smoke: stopping cleanly", "the release did not stop through init:stop():\n#{out}")
     assert(not File.exists?(guest_tmp), "private /tmp #{guest_tmp} left behind")
+  end
+
+  # `start` with `args`, then asks the app's server how the VM loads code (`:code.get_mode()`).
+  defp started_mode(app, args) do
+    host_port = free_port()
+
+    port =
+      Port.open({:spawn_executable, "/bin/sh"}, [
+        :exit_status,
+        args: ["-c", "echo $$; exec \"$0\" --port-map 4000:#{host_port} \"$@\" start > /dev/null 2>&1", app | args],
+        env: [{~c"SMOKE_PORT", ~c"4000"}]
+      ])
+
+    pid = receive do: ({^port, {:data, data}} -> data |> to_string() |> String.trim())
+    {:ok, sock} = connect(host_port, 60)
+    :ok = :gen_tcp.send(sock, "?mode\n")
+    {:ok, reply} = :gen_tcp.recv(sock, 0, 5_000)
+    :gen_tcp.close(sock)
+    System.cmd("kill", ["-TERM", pid])
+    receive do: ({^port, {:exit_status, _}} -> :ok), after: (35_000 -> fail("still running 35s after SIGTERM"))
+    IO.puts("#{Enum.join(["start" | args], " ")}: #{String.trim(reply)}")
+    String.replace_prefix(String.trim(reply), "mode ", "")
   end
 
   # Smoke.Spike holds 512 MiB of binaries, then frees them. The process's RSS, read from outside,
